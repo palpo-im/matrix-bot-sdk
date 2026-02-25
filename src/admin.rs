@@ -1,28 +1,52 @@
-use async_trait::async_trait;
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::client::MatrixClient;
 
-#[async_trait]
-pub trait AdminApis: Send + Sync {
-    async fn get_user(&self, user_id: &str) -> anyhow::Result<Value>;
-    async fn deactivate_user(&self, user_id: &str) -> anyhow::Result<()>;
-    async fn reset_password(&self, user_id: &str, password: &str) -> anyhow::Result<()>;
-    async fn list_users(&self, from: Option<&str>, limit: Option<u64>) -> anyhow::Result<UserListResponse>;
-    async fn list_rooms(&self, from: Option<&str>, limit: Option<u64>) -> anyhow::Result<RoomListResponse>;
-    async fn delete_room(&self, room_id: &str) -> anyhow::Result<()>;
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WhoisInfo {
+    pub user_id: String,
+    pub devices: std::collections::HashMap<String, WhoisDevice>,
 }
 
-#[async_trait]
-pub trait UnstableApis: Send + Sync {
-    async fn unstable_get(&self, path: &str) -> anyhow::Result<Value>;
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WhoisDevice {
+    pub sessions: Vec<WhoisSession>,
 }
 
-#[async_trait]
-pub trait AppserviceApis: Send + Sync {
-    async fn ping(&self, transaction_id: &str) -> anyhow::Result<()>;
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WhoisSession {
+    pub connections: Vec<WhoisConnectionInfo>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WhoisConnectionInfo {
+    pub ip: String,
+    pub last_seen: u64,
+    pub user_agent: String,
+}
+
+#[derive(Clone)]
+pub struct AdminApis {
+    client: MatrixClient,
+}
+
+impl AdminApis {
+    pub fn new(client: MatrixClient) -> Self {
+        Self { client }
+    }
+
+    pub fn synapse(&self) -> SynapseAdminApis {
+        SynapseAdminApis::new(self.client.clone())
+    }
+
+    pub async fn whois_user(&self, user_id: &str) -> anyhow::Result<WhoisInfo> {
+        let encoded = encode_path(user_id);
+        let endpoint = format!("/_matrix/client/v3/admin/whois/{encoded}");
+        let response = self.client.raw_json(Method::GET, &endpoint, None).await?;
+        serde_json::from_value(response).map_err(Into::into)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -85,6 +109,65 @@ pub struct ServerStatsResponse {
     pub r30v2_users: Option<u64>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct SynapseUserProperties {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub displayname: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub avatar_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub admin: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deactivated: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub locked: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub password: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub logout_devices: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SynapseUser {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub displayname: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub avatar_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub admin: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deactivated: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub locked: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SynapseRegistrationToken {
+    pub token: String,
+    pub uses_allowed: Option<u64>,
+    pub pending: u64,
+    pub completed: u64,
+    pub expiry_time: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct SynapseRegistrationTokenUpdateOptions {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub uses_allowed: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expiry_time: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct SynapseRegistrationTokenOptions {
+    #[serde(flatten)]
+    pub update_options: SynapseRegistrationTokenUpdateOptions,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub length: Option<u64>,
+}
+
 #[derive(Clone)]
 pub struct SynapseAdminApis {
     client: MatrixClient,
@@ -93,6 +176,53 @@ pub struct SynapseAdminApis {
 impl SynapseAdminApis {
     pub fn new(client: MatrixClient) -> Self {
         Self { client }
+    }
+
+    pub async fn get_user(&self, user_id: &str) -> anyhow::Result<SynapseUser> {
+        let encoded = encode_path(user_id);
+        let endpoint = format!("/_synapse/admin/v2/users/{encoded}");
+        let response = self.client.raw_json(Method::GET, &endpoint, None).await?;
+        serde_json::from_value(response).map_err(Into::into)
+    }
+
+    pub async fn upsert_user(
+        &self,
+        user_id: &str,
+        opts: &SynapseUserProperties,
+    ) -> anyhow::Result<SynapseUser> {
+        let encoded = encode_path(user_id);
+        let endpoint = format!("/_synapse/admin/v2/users/{encoded}");
+        let body = serde_json::to_value(opts)?;
+        let response = self
+            .client
+            .raw_json(Method::PUT, &endpoint, Some(body))
+            .await?;
+        serde_json::from_value(response).map_err(Into::into)
+    }
+
+    pub async fn is_admin(&self, user_id: &str) -> anyhow::Result<bool> {
+        let encoded = encode_path(user_id);
+        let endpoint = format!("/_synapse/admin/v1/users/{encoded}/admin");
+        let response = self.client.raw_json(Method::GET, &endpoint, None).await?;
+        Ok(response
+            .get("admin")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false))
+    }
+
+    pub async fn is_self_admin(&self) -> anyhow::Result<bool> {
+        let user_id = self.client.get_user_id().await?;
+        match self.is_admin(&user_id).await {
+            Ok(is_admin) => Ok(is_admin),
+            Err(e) => {
+                // If the error is a MatrixError M_FORBIDDEN (403), return false instead of failing
+                if e.to_string().contains("M_FORBIDDEN") {
+                    Ok(false)
+                } else {
+                    Err(e)
+                }
+            }
+        }
     }
 
     pub async fn get_room_members(&self, room_id: &str) -> anyhow::Result<Value> {
@@ -107,7 +237,11 @@ impl SynapseAdminApis {
         self.client.raw_json(Method::GET, &endpoint, None).await
     }
 
-    pub async fn make_room_admin(&self, room_id: &str, user_id: Option<&str>) -> anyhow::Result<()> {
+    pub async fn make_room_admin(
+        &self,
+        room_id: &str,
+        user_id: Option<&str>,
+    ) -> anyhow::Result<()> {
         let encoded = encode_path(room_id);
         let endpoint = format!("/_synapse/admin/v1/rooms/{encoded}/make_room_admin");
         let body = if let Some(uid) = user_id {
@@ -115,7 +249,9 @@ impl SynapseAdminApis {
         } else {
             json!({})
         };
-        self.client.raw_json(Method::POST, &endpoint, Some(body)).await?;
+        self.client
+            .raw_json(Method::POST, &endpoint, Some(body))
+            .await?;
         Ok(())
     }
 
@@ -147,10 +283,13 @@ impl SynapseAdminApis {
             "force_purge": force_purge,
             "block": block,
         });
-        let response = self.client.raw_json(Method::POST, &endpoint, Some(body)).await?;
+        let response = self
+            .client
+            .raw_json(Method::POST, &endpoint, Some(body))
+            .await?;
         response
             .get("delete_id")
-            .and_then(Value::as_str)
+            .and_then(|v| v.as_str())
             .map(ToOwned::to_owned)
             .ok_or_else(|| anyhow::anyhow!("missing delete_id in response"))
     }
@@ -161,7 +300,12 @@ impl SynapseAdminApis {
         self.client.raw_json(Method::GET, &endpoint, None).await
     }
 
-    pub async fn get_user_media(&self, user_id: &str, limit: Option<u64>, from: Option<&str>) -> anyhow::Result<Value> {
+    pub async fn get_user_media(
+        &self,
+        user_id: &str,
+        limit: Option<u64>,
+        from: Option<&str>,
+    ) -> anyhow::Result<Value> {
         let encoded = encode_path(user_id);
         let mut endpoint = format!("/_synapse/admin/v1/users/{encoded}/media");
         let mut params = Vec::new();
@@ -187,19 +331,25 @@ impl SynapseAdminApis {
     pub async fn shadow_ban(&self, user_id: &str) -> anyhow::Result<()> {
         let encoded = encode_path(user_id);
         let endpoint = format!("/_synapse/admin/v1/users/{encoded}/shadow_ban");
-        self.client.raw_json(Method::POST, &endpoint, Some(json!({}))).await?;
+        self.client
+            .raw_json(Method::POST, &endpoint, Some(json!({})))
+            .await?;
         Ok(())
     }
 
     pub async fn unshadow_ban(&self, user_id: &str) -> anyhow::Result<()> {
         let encoded = encode_path(user_id);
         let endpoint = format!("/_synapse/admin/v1/users/{encoded}/shadow_ban/unban");
-        self.client.raw_json(Method::POST, &endpoint, Some(json!({}))).await?;
+        self.client
+            .raw_json(Method::POST, &endpoint, Some(json!({})))
+            .await?;
         Ok(())
     }
 
     pub async fn get_server_version(&self) -> anyhow::Result<Value> {
-        self.client.raw_json(Method::GET, "/_synapse/admin/v1/server_version", None).await
+        self.client
+            .raw_json(Method::GET, "/_synapse/admin/v1/server_version", None)
+            .await
     }
 
     pub async fn purge_history(
@@ -214,7 +364,10 @@ impl SynapseAdminApis {
         if let Some(ts) = purge_up_to_ts {
             body["purge_up_to_ts"] = json!(ts);
         }
-        let response = self.client.raw_json(Method::POST, &endpoint, Some(body)).await?;
+        let response = self
+            .client
+            .raw_json(Method::POST, &endpoint, Some(body))
+            .await?;
         response
             .get("purge_id")
             .and_then(Value::as_str)
@@ -227,113 +380,88 @@ impl SynapseAdminApis {
         let endpoint = format!("/_synapse/admin/v1/purge_history_status/{encoded}");
         self.client.raw_json(Method::GET, &endpoint, None).await
     }
-}
 
-#[async_trait]
-impl AdminApis for SynapseAdminApis {
-    async fn get_user(&self, user_id: &str) -> anyhow::Result<Value> {
-        let encoded = encode_path(user_id);
-        let endpoint = format!("/_synapse/admin/v2/users/{encoded}");
-        self.client.raw_json(Method::GET, &endpoint, None).await
+    pub async fn list_registration_tokens(
+        &self,
+        valid: Option<bool>,
+    ) -> anyhow::Result<Vec<SynapseRegistrationToken>> {
+        let endpoint = "/_synapse/admin/v1/registration_tokens";
+        let endpoint = if let Some(v) = valid {
+            format!("{endpoint}?valid={v}")
+        } else {
+            endpoint.to_string()
+        };
+        let response = self.client.raw_json(Method::GET, &endpoint, None).await?;
+        Ok(response
+            .get("registration_tokens")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|v| serde_json::from_value(v).ok())
+            .collect())
     }
 
-    async fn deactivate_user(&self, user_id: &str) -> anyhow::Result<()> {
-        let encoded = encode_path(user_id);
-        let endpoint = format!("/_synapse/admin/v1/deactivate/{encoded}");
+    pub async fn get_registration_token(
+        &self,
+        token: &str,
+    ) -> anyhow::Result<Option<SynapseRegistrationToken>> {
+        let encoded = encode_path(token);
+        let endpoint = format!("/_synapse/admin/v1/registration_tokens/{encoded}");
+        match self.client.raw_json(Method::GET, &endpoint, None).await {
+            Ok(response) => Ok(Some(serde_json::from_value(response)?)),
+            Err(e) if e.to_string().contains("404") => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    pub async fn create_registration_token(
+        &self,
+        options: &SynapseRegistrationTokenOptions,
+    ) -> anyhow::Result<SynapseRegistrationToken> {
+        let endpoint = "/_synapse/admin/v1/registration_tokens/new";
+        let body = serde_json::to_value(options)?;
+        let response = self
+            .client
+            .raw_json(Method::POST, endpoint, Some(body))
+            .await?;
+        serde_json::from_value(response).map_err(Into::into)
+    }
+
+    pub async fn update_registration_token(
+        &self,
+        token: &str,
+        options: &SynapseRegistrationTokenUpdateOptions,
+    ) -> anyhow::Result<SynapseRegistrationToken> {
+        let encoded = encode_path(token);
+        let endpoint = format!("/_synapse/admin/v1/registration_tokens/{encoded}");
+        let body = serde_json::to_value(options)?;
+        let response = self
+            .client
+            .raw_json(Method::PUT, &endpoint, Some(body))
+            .await?;
+        serde_json::from_value(response).map_err(Into::into)
+    }
+
+    pub async fn delete_registration_token(&self, token: &str) -> anyhow::Result<()> {
+        let encoded = encode_path(token);
+        let endpoint = format!("/_synapse/admin/v1/registration_tokens/{encoded}");
         self.client
-            .raw_json(
-                Method::POST,
-                &endpoint,
-                Some(json!({
-                    "erase": false
-                })),
-            )
+            .raw_json(Method::DELETE, &endpoint, None)
             .await?;
         Ok(())
     }
 
-    async fn reset_password(&self, user_id: &str, password: &str) -> anyhow::Result<()> {
-        let encoded = encode_path(user_id);
-        let endpoint = format!("/_synapse/admin/v1/reset_password/{encoded}");
-        self.client
-            .raw_json(
-                Method::POST,
-                &endpoint,
-                Some(json!({
-                    "new_password": password,
-                    "logout_devices": true,
-                })),
-            )
-            .await?;
-        Ok(())
-    }
-
-    async fn list_users(&self, from: Option<&str>, limit: Option<u64>) -> anyhow::Result<UserListResponse> {
-        let mut endpoint = "/_synapse/admin/v2/users".to_string();
-        let mut params = Vec::new();
-        if let Some(f) = from {
-            params.push(format!("from={}", f));
-        }
-        if let Some(l) = limit {
-            params.push(format!("limit={}", l));
-        }
-        if !params.is_empty() {
-            endpoint.push('?');
-            endpoint.push_str(&params.join("&"));
-        }
-        let response = self.client.raw_json(Method::GET, &endpoint, None).await?;
-        serde_json::from_value(response).map_err(Into::into)
-    }
-
-    async fn list_rooms(&self, from: Option<&str>, limit: Option<u64>) -> anyhow::Result<RoomListResponse> {
-        let mut endpoint = "/_synapse/admin/v1/rooms".to_string();
-        let mut params = Vec::new();
-        if let Some(f) = from {
-            params.push(format!("from={}", f));
-        }
-        if let Some(l) = limit {
-            params.push(format!("limit={}", l));
-        }
-        if !params.is_empty() {
-            endpoint.push('?');
-            endpoint.push_str(&params.join("&"));
-        }
-        let response = self.client.raw_json(Method::GET, &endpoint, None).await?;
-        serde_json::from_value(response).map_err(Into::into)
-    }
-
-    async fn delete_room(&self, room_id: &str) -> anyhow::Result<()> {
+    pub async fn get_event_nearest_to_timestamp(
+        &self,
+        room_id: &str,
+        ts: u64,
+        dir: &str,
+    ) -> anyhow::Result<Value> {
         let encoded = encode_path(room_id);
-        let endpoint = format!("/_synapse/admin/v2/rooms/{encoded}/delete");
-        self.client
-            .raw_json(
-                Method::POST,
-                &endpoint,
-                Some(json!({
-                    "purge": true,
-                    "force_purge": false,
-                    "block": false,
-                })),
-            )
-            .await?;
-        Ok(())
-    }
-}
-
-#[async_trait]
-impl UnstableApis for SynapseAdminApis {
-    async fn unstable_get(&self, path: &str) -> anyhow::Result<Value> {
-        let endpoint = format!("/_matrix/client/unstable/{path}");
+        let endpoint =
+            format!("/_synapse/admin/v1/rooms/{encoded}/timestamp_to_event?ts={ts}&dir={dir}");
         self.client.raw_json(Method::GET, &endpoint, None).await
-    }
-}
-
-#[async_trait]
-impl AppserviceApis for SynapseAdminApis {
-    async fn ping(&self, transaction_id: &str) -> anyhow::Result<()> {
-        let endpoint = format!("/_matrix/app/v1/transactions/{transaction_id}");
-        self.client.raw_json(Method::GET, &endpoint, None).await?;
-        Ok(())
     }
 }
 

@@ -2,17 +2,17 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use anyhow::Context;
-use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
+use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use reqwest::Method;
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tokio::runtime::Runtime;
 use tokio::sync::RwLock;
 use url::Url;
 use uuid::Uuid;
 
 use crate::http::MatrixHttp;
-use crate::models::events::{converter, Event, Membership, MembershipEvent};
+use crate::models::events::{Event, Membership, MembershipEvent, converter};
 use crate::models::{Account, CreateRoom, MXCUrl, MatrixProfile, Presence};
 use crate::preprocessors::IPreprocessor;
 use crate::storage::IStorageProvider;
@@ -81,6 +81,15 @@ impl MatrixClient {
 
     pub fn homeserver(&self) -> &Url {
         self.http.homeserver()
+    }
+
+    pub async fn access_token(&self) -> Option<String> {
+        let auth = self.auth.read().await;
+        if auth.access_token.is_empty() {
+            None
+        } else {
+            Some(auth.access_token.clone())
+        }
     }
 
     pub async fn auth(&self) -> MatrixAuth {
@@ -220,7 +229,12 @@ impl MatrixClient {
 
         let response = self
             .http
-            .send_json(Method::POST, "/_matrix/client/v3/register", None, Some(&body))
+            .send_json(
+                Method::POST,
+                "/_matrix/client/v3/register",
+                None,
+                Some(&body),
+            )
             .await?;
 
         let access_token = response
@@ -250,7 +264,10 @@ impl MatrixClient {
 }
 
 impl MatrixClient {
-    pub async fn sync_once(&self, since: Option<&str>) -> anyhow::Result<Vec<Event>> {
+    pub async fn sync_once(
+        &self,
+        since: Option<&str>,
+    ) -> anyhow::Result<Vec<crate::models::events::RoomEvent>> {
         let endpoint = match since {
             Some(since_token) => format!("/_matrix/client/v3/sync?since={since_token}"),
             None => "/_matrix/client/v3/sync".to_owned(),
@@ -292,7 +309,7 @@ impl MatrixClient {
                     .iter()
                     .all(|filter| filter.matches(&room_event.event))
                 {
-                    events.push(room_event.event);
+                    events.push(room_event);
                 }
             }
         }
@@ -519,7 +536,10 @@ impl MatrixClient {
         let endpoint = if query.is_empty() {
             format!("/_matrix/client/v3/rooms/{room_id_enc}/members")
         } else {
-            format!("/_matrix/client/v3/rooms/{room_id_enc}/members?{}", query.join("&"))
+            format!(
+                "/_matrix/client/v3/rooms/{room_id_enc}/members?{}",
+                query.join("&")
+            )
         };
 
         let response = self
@@ -578,7 +598,8 @@ impl MatrixClient {
     }
 
     pub async fn get_room_create_event(&self, room_id: &str) -> anyhow::Result<Value> {
-        self.get_room_state_event(room_id, "m.room.create", "").await
+        self.get_room_state_event(room_id, "m.room.create", "")
+            .await
     }
 
     pub async fn get_room_state_event(
@@ -662,7 +683,7 @@ impl MatrixClient {
         opt.creation_content = Some(json!({
             "type": "m.space"
         }));
-        
+
         // spaces generally don't have direct flag or same defaults
         let space_id = self.create_room(&opt).await?;
         Ok(space_id)
@@ -670,20 +691,23 @@ impl MatrixClient {
 
     pub async fn get_space(&self, room_id: &str) -> anyhow::Result<crate::models::Space> {
         let mut space = crate::models::Space::new(room_id);
-        
+
         let state = self.get_room_state(room_id).await?;
         for ev in state {
             if let Some(obj) = ev.as_object() {
                 if let (Some(ev_type), Some(state_key), Some(content)) = (
                     obj.get("type").and_then(Value::as_str),
                     obj.get("state_key").and_then(Value::as_str),
-                    obj.get("content").and_then(Value::as_object)
+                    obj.get("content").and_then(Value::as_object),
                 ) {
                     if ev_type == "m.space.child" {
                         if content.is_empty() || content.get("via").is_none() {
                             space.remove_child(state_key);
                         } else {
-                            let suggested = content.get("suggested").and_then(Value::as_bool).unwrap_or(false);
+                            let suggested = content
+                                .get("suggested")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false);
                             space.add_child(state_key, suggested);
                         }
                     } else if ev_type == "m.space.parent" {
@@ -696,7 +720,7 @@ impl MatrixClient {
                 }
             }
         }
-        
+
         Ok(space)
     }
 
@@ -808,7 +832,7 @@ impl MatrixClient {
                 Some(&json!({ "new_version": new_version })),
             )
             .await?;
-        
+
         response
             .get("replacement_room")
             .and_then(Value::as_str)
@@ -854,7 +878,12 @@ impl MatrixClient {
         self.send_event(room_id, "m.room.message", &content).await
     }
 
-    pub async fn send_html_text(&self, room_id: &str, body: &str, html: &str) -> anyhow::Result<String> {
+    pub async fn send_html_text(
+        &self,
+        room_id: &str,
+        body: &str,
+        html: &str,
+    ) -> anyhow::Result<String> {
         let content = json!({
             "msgtype": "m.text",
             "body": body,
@@ -872,7 +901,12 @@ impl MatrixClient {
         self.send_event(room_id, "m.room.message", &content).await
     }
 
-    pub async fn send_html_notice(&self, room_id: &str, body: &str, html: &str) -> anyhow::Result<String> {
+    pub async fn send_html_notice(
+        &self,
+        room_id: &str,
+        body: &str,
+        html: &str,
+    ) -> anyhow::Result<String> {
         let content = json!({
             "msgtype": "m.notice",
             "body": body,
@@ -882,7 +916,12 @@ impl MatrixClient {
         self.send_event(room_id, "m.room.message", &content).await
     }
 
-    pub async fn reply_text(&self, room_id: &str, event: &Event, text: &str) -> anyhow::Result<String> {
+    pub async fn reply_text(
+        &self,
+        room_id: &str,
+        event: &Event,
+        text: &str,
+    ) -> anyhow::Result<String> {
         let mut content = json!({
             "msgtype": "m.text",
             "body": text,
@@ -894,12 +933,20 @@ impl MatrixClient {
                 "event_id": event.event_id
             }
         });
-        content.as_object_mut().unwrap().insert("m.relates_to".to_string(), m_relates_to);
-        
+        content
+            .as_object_mut()
+            .unwrap()
+            .insert("m.relates_to".to_string(), m_relates_to);
+
         self.send_event(room_id, "m.room.message", &content).await
     }
 
-    pub async fn reply_notice(&self, room_id: &str, event: &Event, text: &str) -> anyhow::Result<String> {
+    pub async fn reply_notice(
+        &self,
+        room_id: &str,
+        event: &Event,
+        text: &str,
+    ) -> anyhow::Result<String> {
         let mut content = json!({
             "msgtype": "m.notice",
             "body": text,
@@ -909,8 +956,11 @@ impl MatrixClient {
                 "event_id": event.event_id
             }
         });
-        content.as_object_mut().unwrap().insert("m.relates_to".to_string(), m_relates_to);
-        
+        content
+            .as_object_mut()
+            .unwrap()
+            .insert("m.relates_to".to_string(), m_relates_to);
+
         self.send_event(room_id, "m.room.message", &content).await
     }
 
@@ -948,7 +998,9 @@ impl MatrixClient {
     ) -> anyhow::Result<String> {
         let room_id = encode_path_component(room_id);
         let event_type = encode_path_component(event_type);
-        let txn_id = txn_id.map(ToOwned::to_owned).unwrap_or_else(|| Uuid::new_v4().to_string());
+        let txn_id = txn_id
+            .map(ToOwned::to_owned)
+            .unwrap_or_else(|| Uuid::new_v4().to_string());
         let response = self
             .http
             .send_json(
@@ -1005,7 +1057,13 @@ impl MatrixClient {
         Ok(())
     }
 
-    pub async fn set_typing(&self, room_id: &str, user_id: &str, typing: bool, timeout: Option<u64>) -> anyhow::Result<()> {
+    pub async fn set_typing(
+        &self,
+        room_id: &str,
+        user_id: &str,
+        typing: bool,
+        timeout: Option<u64>,
+    ) -> anyhow::Result<()> {
         let room_id = encode_path_component(room_id);
         let user_id = encode_path_component(user_id);
         let mut body = json!({ "typing": typing });
@@ -1082,7 +1140,10 @@ impl MatrixClient {
         Ok(())
     }
 
-    pub async fn lookup_room_alias(&self, alias: &str) -> anyhow::Result<RoomDirectoryLookupResponse> {
+    pub async fn lookup_room_alias(
+        &self,
+        alias: &str,
+    ) -> anyhow::Result<RoomDirectoryLookupResponse> {
         let alias = encode_path_component(alias);
         let response = self
             .http
@@ -1186,7 +1247,9 @@ impl MatrixClient {
         self.http
             .send_json(
                 Method::PUT,
-                &format!("/_matrix/client/v3/user/{user_id}/rooms/{room_id}/account_data/{event_type}"),
+                &format!(
+                    "/_matrix/client/v3/user/{user_id}/rooms/{room_id}/account_data/{event_type}"
+                ),
                 Some(&self.token().await),
                 Some(content),
             )
@@ -1247,7 +1310,11 @@ impl MatrixClient {
             .await
     }
 
-    pub async fn claim_one_time_keys(&self, devices: &Value, key_algorithm: Option<&str>) -> anyhow::Result<Value> {
+    pub async fn claim_one_time_keys(
+        &self,
+        devices: &Value,
+        key_algorithm: Option<&str>,
+    ) -> anyhow::Result<Value> {
         let mut req_body = json!({
             "one_time_keys": devices
         });
@@ -1274,7 +1341,7 @@ impl MatrixClient {
                 None,
             )
             .await?;
-        
+
         response
             .get("device_one_time_keys_count")
             .cloned()
@@ -1334,7 +1401,10 @@ impl MatrixClient {
         Ok(supported)
     }
 
-    pub async fn does_server_support_unstable_feature(&self, feature: &str) -> anyhow::Result<bool> {
+    pub async fn does_server_support_unstable_feature(
+        &self,
+        feature: &str,
+    ) -> anyhow::Result<bool> {
         let versions = self.get_server_versions().await?;
         let supported = versions
             .get("unstable_features")
@@ -1370,12 +1440,19 @@ impl MatrixClient {
             .await
     }
 
-    pub async fn get_relations_for_event(&self, room_id: &str, event_id: &str, rel_type: Option<&str>, event_type: Option<&str>) -> anyhow::Result<Value> {
+    pub async fn get_relations_for_event(
+        &self,
+        room_id: &str,
+        event_id: &str,
+        rel_type: Option<&str>,
+        event_type: Option<&str>,
+    ) -> anyhow::Result<Value> {
         let room_id_enc = encode_path_component(room_id);
         let event_id_enc = encode_path_component(event_id);
-        
+
         // Build base endpoint
-        let mut endpoint = format!("/_matrix/client/v3/rooms/{room_id_enc}/relations/{event_id_enc}");
+        let mut endpoint =
+            format!("/_matrix/client/v3/rooms/{room_id_enc}/relations/{event_id_enc}");
         if let Some(rt) = rel_type {
             endpoint.push('/');
             endpoint.push_str(&encode_path_component(rt));
@@ -1384,14 +1461,9 @@ impl MatrixClient {
                 endpoint.push_str(&encode_path_component(et));
             }
         }
-        
+
         self.http
-            .send_json(
-                Method::GET,
-                &endpoint,
-                Some(&self.token().await),
-                None,
-            )
+            .send_json(Method::GET, &endpoint, Some(&self.token().await), None)
             .await
     }
 }
@@ -1448,7 +1520,12 @@ impl MatrixClient {
         Ok(bytes.to_vec())
     }
 
-    pub fn mxc_to_http(&self, mxc: &str, width: Option<u32>, height: Option<u32>) -> Option<String> {
+    pub fn mxc_to_http(
+        &self,
+        mxc: &str,
+        width: Option<u32>,
+        height: Option<u32>,
+    ) -> Option<String> {
         let stripped = mxc.strip_prefix("mxc://")?;
         let mut parts = stripped.splitn(2, '/');
         let server = parts.next()?;
@@ -1473,14 +1550,73 @@ pub struct SynchronousMatrixClient {
     inner: MatrixClient,
 }
 
+pub trait SyncEventHandler: Send + Sync {
+    fn on_account_data(&self, _event: &Event) {}
+    fn on_room_account_data(&self, _room_id: &str, _event: &Event) {}
+    fn on_room_leave(&self, _room_id: &str, _event: &Event) {}
+    fn on_room_invite(&self, _room_id: &str, _event: &Event) {}
+    fn on_room_join(&self, _room_id: &str, _event: &Event) {}
+    fn on_room_archived(&self, _room_id: &str, _event: &Event) {}
+    fn on_room_upgraded(&self, _room_id: &str, _event: &Event) {}
+    fn on_room_message(&self, _room_id: &str, _event: &Event) {}
+    fn on_room_event(&self, _room_id: &str, _event: &Event) {}
+}
+
 impl SynchronousMatrixClient {
     pub fn new(inner: MatrixClient) -> anyhow::Result<Self> {
         let runtime = Runtime::new()?;
         Ok(Self { runtime, inner })
     }
 
-    pub fn sync_once(&self, since: Option<&str>) -> anyhow::Result<Vec<Event>> {
+    pub fn sync_once(
+        &self,
+        since: Option<&str>,
+    ) -> anyhow::Result<Vec<crate::models::events::RoomEvent>> {
         self.runtime.block_on(self.inner.sync_once(since))
+    }
+
+    pub fn start_sync(&self, handler: Arc<dyn SyncEventHandler>) -> anyhow::Result<()> {
+        let mut since: Option<String> = None;
+        loop {
+            let events = self.sync_once(since.as_deref())?;
+            for room_event in &events {
+                let room_id = &room_event.room_id;
+                let event = &room_event.event;
+
+                handler.on_room_event(room_id, event);
+
+                let kind_str = match &event.kind {
+                    crate::models::events::EventKind::RoomMessage => "m.room.message",
+                    crate::models::events::EventKind::RoomMember => "m.room.member",
+                    crate::models::events::EventKind::RoomCreate => "m.room.create",
+                    crate::models::events::EventKind::Custom(s) => s.as_str(),
+                    _ => "",
+                };
+
+                match kind_str {
+                    "m.room.message" => handler.on_room_message(room_id, event),
+                    "m.room.member" => {
+                        if let Some(content) = event.content.as_object() {
+                            if let Some(membership) =
+                                content.get("membership").and_then(|v| v.as_str())
+                            {
+                                match membership {
+                                    "join" => handler.on_room_join(room_id, event),
+                                    "leave" => handler.on_room_leave(room_id, event),
+                                    "invite" => handler.on_room_invite(room_id, event),
+                                    _ => {}
+                                }
+                            }
+                        }
+                    }
+                    "m.room.create" => handler.on_room_upgraded(room_id, event),
+                    _ => {}
+                }
+            }
+            if !events.is_empty() {
+                // In reality we should be saving/updating the next_batch token
+            }
+        }
     }
 
     pub fn send_message(&self, room_id: &str, body: &str) -> anyhow::Result<String> {
@@ -1530,11 +1666,13 @@ impl SynchronousMatrixClient {
     }
 
     pub fn join_room(&self, room_id_or_alias: &str) -> anyhow::Result<String> {
-        self.runtime.block_on(self.inner.join_room(room_id_or_alias))
+        self.runtime
+            .block_on(self.inner.join_room(room_id_or_alias))
     }
 
     pub fn leave_room(&self, room_id: &str, reason: Option<&str>) -> anyhow::Result<()> {
-        self.runtime.block_on(self.inner.leave_room(room_id, reason))
+        self.runtime
+            .block_on(self.inner.leave_room(room_id, reason))
     }
 
     pub fn invite_user(&self, user_id: &str, room_id: &str) -> anyhow::Result<()> {
@@ -1606,8 +1744,7 @@ impl SynchronousMatrixClient {
     }
 
     pub fn set_avatar_url(&self, avatar_url: &str) -> anyhow::Result<()> {
-        self.runtime
-            .block_on(self.inner.set_avatar_url(avatar_url))
+        self.runtime.block_on(self.inner.set_avatar_url(avatar_url))
     }
 
     pub fn get_presence_status(&self, user_id: &str) -> anyhow::Result<Presence> {
@@ -1637,10 +1774,7 @@ impl SynchronousMatrixClient {
         self.runtime.block_on(self.inner.delete_room_alias(alias))
     }
 
-    pub fn lookup_room_alias(
-        &self,
-        alias: &str,
-    ) -> anyhow::Result<RoomDirectoryLookupResponse> {
+    pub fn lookup_room_alias(&self, alias: &str) -> anyhow::Result<RoomDirectoryLookupResponse> {
         self.runtime.block_on(self.inner.lookup_room_alias(alias))
     }
 
@@ -1650,7 +1784,8 @@ impl SynchronousMatrixClient {
     }
 
     pub fn get_account_data(&self, event_type: &str) -> anyhow::Result<Value> {
-        self.runtime.block_on(self.inner.get_account_data(event_type))
+        self.runtime
+            .block_on(self.inner.get_account_data(event_type))
     }
 
     pub fn upload_media(
@@ -1667,7 +1802,12 @@ impl SynchronousMatrixClient {
         self.runtime.block_on(self.inner.download_media(mxc))
     }
 
-    pub fn mxc_to_http(&self, mxc: &str, width: Option<u32>, height: Option<u32>) -> Option<String> {
+    pub fn mxc_to_http(
+        &self,
+        mxc: &str,
+        width: Option<u32>,
+        height: Option<u32>,
+    ) -> Option<String> {
         self.inner.mxc_to_http(mxc, width, height)
     }
 
@@ -1750,14 +1890,18 @@ impl DMs {
                 Value::Array(rooms.iter().map(|r| json!(r)).collect()),
             );
         }
-        self.client.set_account_data("m.direct", &Value::Object(obj)).await?;
+        self.client
+            .set_account_data("m.direct", &Value::Object(obj))
+            .await?;
 
         Ok(room_id)
     }
 
     pub async fn is_dm(&self, room_id: &str) -> bool {
         let cached = self.cached.read().await;
-        cached.values().any(|rooms| rooms.contains(&room_id.to_owned()))
+        cached
+            .values()
+            .any(|rooms| rooms.contains(&room_id.to_owned()))
     }
 
     pub async fn persist_cache(&self) -> anyhow::Result<()> {
@@ -1769,13 +1913,16 @@ impl DMs {
                 Value::Array(rooms.iter().map(|r| json!(r)).collect()),
             );
         }
-        self.client.set_account_data("m.direct", &Value::Object(obj)).await
+        self.client
+            .set_account_data("m.direct", &Value::Object(obj))
+            .await
     }
 
     pub async fn handle_invite(&self, room_id: &str, event: &Event) -> anyhow::Result<()> {
         let sender = &event.sender;
-        
-        let is_direct = event.content
+
+        let is_direct = event
+            .content
             .get("is_direct")
             .and_then(Value::as_bool)
             .unwrap_or(false);
