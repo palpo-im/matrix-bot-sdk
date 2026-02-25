@@ -54,7 +54,3 @@ Run:
 ```bash
 cargo run --example basic_bot
 ```
-
-## Migration Guide
-
-See [docs/migration-guide.md](docs/migration-guide.md).
