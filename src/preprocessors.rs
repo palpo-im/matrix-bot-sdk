@@ -77,15 +77,14 @@ impl IPreprocessor for RichRepliesPreprocessor {
 
         let was_lenient = fallback_plain_body.is_empty() && fallback_sender.is_empty();
 
-        if !was_lenient {
-            if let Some(obj) = content.as_object_mut() {
+        if !was_lenient
+            && let Some(obj) = content.as_object_mut() {
                 obj.insert("body".to_owned(), Value::String(reply_plain_body));
                 if let Some(html) = reply_html_body {
                     obj.insert("format".to_owned(), Value::String("org.matrix.custom.html".to_owned()));
                     obj.insert("formatted_body".to_owned(), Value::String(html));
                 }
             }
-        }
 
         let info = RichReplyInfo {
             was_lenient,

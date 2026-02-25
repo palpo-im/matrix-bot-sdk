@@ -914,11 +914,10 @@ impl Intent {
     }
 
     pub async fn ensure_registered(&self) -> anyhow::Result<()> {
-        if let Some(storage) = &self.storage {
-            if storage.is_user_registered(&self.user_id).await? {
+        if let Some(storage) = &self.storage
+            && storage.is_user_registered(&self.user_id).await? {
                 return Ok(());
             }
-        }
 
         let localpart = self.user_id
             .strip_prefix('@')

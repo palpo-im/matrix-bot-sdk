@@ -411,6 +411,6 @@ pub fn validate_space_order_string(s: &str) -> bool {
     if s.is_empty() || s.len() > 50 {
         return false;
     }
-    s.chars().all(|c| c.is_ascii() && c >= ' ' && c <= '~')
+    s.chars().all(|c| c.is_ascii() && (' '..='~').contains(&c))
 }
 

@@ -147,16 +147,14 @@ pub struct MatrixProfile {
 
 impl MatrixProfile {
     pub fn display_name(&self) -> &str {
-        if let Some(ref name) = self.displayname {
-            if !name.is_empty() {
+        if let Some(ref name) = self.displayname
+            && !name.is_empty() {
                 return name;
             }
-        }
-        if let Some(colon_pos) = self.user_id.find(':') {
-            if colon_pos > 1 {
+        if let Some(colon_pos) = self.user_id.find(':')
+            && colon_pos > 1 {
                 return &self.user_id[1..colon_pos];
             }
-        }
         &self.user_id
     }
 

@@ -155,7 +155,7 @@ impl MatrixClient {
         } else {
             endpoint.to_owned()
         };
-        self.raw_json(method, &url, body.map(|v| v.clone())).await
+        self.raw_json(method, &url, body.cloned()).await
     }
 
     async fn token(&self) -> String {
@@ -694,8 +694,8 @@ impl MatrixClient {
 
         let state = self.get_room_state(room_id).await?;
         for ev in state {
-            if let Some(obj) = ev.as_object() {
-                if let (Some(ev_type), Some(state_key), Some(content)) = (
+            if let Some(obj) = ev.as_object()
+                && let (Some(ev_type), Some(state_key), Some(content)) = (
                     obj.get("type").and_then(Value::as_str),
                     obj.get("state_key").and_then(Value::as_str),
                     obj.get("content").and_then(Value::as_object),
@@ -710,15 +710,12 @@ impl MatrixClient {
                                 .unwrap_or(false);
                             space.add_child(state_key, suggested);
                         }
-                    } else if ev_type == "m.space.parent" {
-                        if !content.is_empty() && content.get("via").is_some() {
-                            if !space.parents.contains(&state_key.to_string()) {
+                    } else if ev_type == "m.space.parent"
+                        && !content.is_empty() && content.get("via").is_some()
+                            && !space.parents.contains(&state_key.to_string()) {
                                 space.parents.push(state_key.to_string());
                             }
-                        }
-                    }
                 }
-            }
         }
 
         Ok(space)
@@ -852,12 +849,11 @@ impl MatrixClient {
 
             history.push(create_event.clone());
 
-            if let Some(predecessor) = create_event.get("predecessor").and_then(Value::as_object) {
-                if let Some(prev_room) = predecessor.get("room_id").and_then(Value::as_str) {
+            if let Some(predecessor) = create_event.get("predecessor").and_then(Value::as_object)
+                && let Some(prev_room) = predecessor.get("room_id").and_then(Value::as_str) {
                     current_room = prev_room.to_string();
                     continue;
                 }
-            }
             break;
         }
 
@@ -1527,9 +1523,9 @@ impl MatrixClient {
         height: Option<u32>,
     ) -> Option<String> {
         let stripped = mxc.strip_prefix("mxc://")?;
-        let mut parts = stripped.splitn(2, '/');
-        let server = parts.next()?;
-        let media_id = parts.next()?;
+        let (server, media_id) = stripped.split_once('/')?;
+        
+        
         let base = self.homeserver().as_str().trim_end_matches('/');
         if let (Some(w), Some(h)) = (width, height) {
             Some(format!(
@@ -1576,7 +1572,7 @@ impl SynchronousMatrixClient {
     }
 
     pub fn start_sync(&self, handler: Arc<dyn SyncEventHandler>) -> anyhow::Result<()> {
-        let mut since: Option<String> = None;
+        let since: Option<String> = None;
         loop {
             let events = self.sync_once(since.as_deref())?;
             for room_event in &events {
@@ -1596,8 +1592,8 @@ impl SynchronousMatrixClient {
                 match kind_str {
                     "m.room.message" => handler.on_room_message(room_id, event),
                     "m.room.member" => {
-                        if let Some(content) = event.content.as_object() {
-                            if let Some(membership) =
+                        if let Some(content) = event.content.as_object()
+                            && let Some(membership) =
                                 content.get("membership").and_then(|v| v.as_str())
                             {
                                 match membership {
@@ -1607,7 +1603,6 @@ impl SynchronousMatrixClient {
                                     _ => {}
                                 }
                             }
-                        }
                     }
                     "m.room.create" => handler.on_room_upgraded(room_id, event),
                     _ => {}
@@ -1866,11 +1861,10 @@ impl DMs {
 
     pub async fn get_or_create_dm(&self, user_id: &str) -> anyhow::Result<String> {
         let cached = self.cached.read().await;
-        if let Some(rooms) = cached.get(user_id) {
-            if let Some(room_id) = rooms.first() {
+        if let Some(rooms) = cached.get(user_id)
+            && let Some(room_id) = rooms.first() {
                 return Ok(room_id.clone());
             }
-        }
         drop(cached);
 
         let create = CreateRoom {
