@@ -1,0 +1,7 @@
+/target
+
+nul
+.claude
+*.log
+*.tmp
+*.bak
