@@ -1,8 +1,10 @@
-use crate::client::MatrixClient;
-use crate::metrics::Metrics;
+use std::sync::Arc;
+
 use reqwest::Url;
 use serde_json::Value;
-use std::sync::Arc;
+
+use crate::client::MatrixClient;
+use crate::metrics::Metrics;
 
 /// A way to access an Identity Server using the Identity Service API from a `MatrixClient`.
 #[derive(Clone)]
@@ -25,7 +27,8 @@ impl IdentityClient {
         }
     }
 
-    /// Performs a web request to the server, applying appropriate authorization headers for this client.
+    /// Performs a web request to the server, applying appropriate authorization headers for this
+    /// client.
     pub async fn do_request(
         &self,
         method: reqwest::Method,

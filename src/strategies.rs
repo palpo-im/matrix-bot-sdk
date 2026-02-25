@@ -1,7 +1,8 @@
 use std::time::Duration;
 
-use crate::client::MatrixClient;
 use async_trait::async_trait;
+
+use crate::client::MatrixClient;
 
 #[async_trait]
 pub trait JoinRoomStrategy: Send + Sync {

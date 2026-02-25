@@ -9,7 +9,9 @@
 //!     Url::parse("https://matrix.example.com")?,
 //!     MatrixAuth::new("ACCESS_TOKEN"),
 //! );
-//! client.send_message("!room:example.com", "hello from rust").await?;
+//! client
+//!     .send_message("!room:example.com", "hello from rust")
+//!     .await?;
 //! # Ok(())
 //! # }
 //! ```

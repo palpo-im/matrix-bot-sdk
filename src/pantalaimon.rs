@@ -1,6 +1,7 @@
+use std::sync::Arc;
+
 use crate::client::{MatrixAuth, MatrixClient};
 use crate::storage::IStorageProvider;
-use std::sync::Arc;
 
 const ACCESS_TOKEN_STORAGE_KEY: &str = "pantalaimon_access_token";
 
@@ -19,7 +20,8 @@ impl PantalaimonClient {
     }
 
     /// Authenticates and creates the Pantalaimon-capable client.
-    /// The username and password given are only used if the storage provider does not reveal an access token.
+    /// The username and password given are only used if the storage provider does not reveal an
+    /// access token.
     pub async fn create_client_with_credentials(
         &self,
         username: &str,

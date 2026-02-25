@@ -1,10 +1,9 @@
-use matrix_bot_sdk::{
-    client::{MatrixAuth, MatrixClient},
-    identity::IdentityClient,
-};
+use std::sync::Arc;
+
+use matrix_bot_sdk::client::{MatrixAuth, MatrixClient};
+use matrix_bot_sdk::identity::IdentityClient;
 use mockito::Server;
 use serde_json::json;
-use std::sync::Arc;
 
 async fn setup_identity_client(
     server_url: reqwest::Url,
@@ -162,7 +161,8 @@ async fn make_email_invite() {
     let room_id = "!room:example.org";
 
     // Default matrix client doesn't know its user ID out of the box unless authenticated/queried
-    // We will assume "sender": "" because `get_user_id` resolves to default empty string or None without storage initialized
+    // We will assume "sender": "" because `get_user_id` resolves to default empty string or None
+    // without storage initialized
 
     let expected_body = json!({
         "address": email,

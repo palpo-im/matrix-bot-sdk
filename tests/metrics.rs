@@ -1,6 +1,7 @@
 use std::sync::{Arc, Mutex};
 
-use matrix_bot_sdk::metrics::{IMetricListener, Metrics, contexts::MetricContext, decorators};
+use matrix_bot_sdk::metrics::contexts::MetricContext;
+use matrix_bot_sdk::metrics::{IMetricListener, Metrics, decorators};
 
 struct MockMetricListener {
     counters: Mutex<Vec<(String, u64, MetricContext)>>,

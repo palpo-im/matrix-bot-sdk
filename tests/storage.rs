@@ -1,8 +1,9 @@
+use std::sync::Arc;
+
 use matrix_bot_sdk::storage::{
     ICryptoStorageProvider, IStorageProvider, MemoryStorageProvider, RustSdkCryptoStorageProvider,
 };
 use serde_json::json;
-use std::sync::Arc;
 
 #[tokio::test]
 async fn memory_storage_get_set() {

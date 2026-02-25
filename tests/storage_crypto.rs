@@ -1,9 +1,10 @@
+use std::sync::Arc;
+
 use matrix_bot_sdk::e2ee::{CryptoClient, CryptoEngine, ICryptoRoomInformation, RoomTracker};
 use matrix_bot_sdk::storage::{
     ICryptoStorageProvider, IStorageProvider, MemoryStorageProvider, RustSdkCryptoStorageProvider,
 };
 use serde_json::json;
-use std::sync::Arc;
 
 #[tokio::test]
 async fn memory_storage_basic_crud() {

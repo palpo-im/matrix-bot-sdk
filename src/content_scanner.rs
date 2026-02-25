@@ -1,5 +1,6 @@
-use crate::client::MatrixClient;
 use serde::{Deserialize, Serialize};
+
+use crate::client::MatrixClient;
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct ContentScannerResult {
