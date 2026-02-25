@@ -224,9 +224,9 @@ fn mention_pill_for_room_alias() {
 // ProfileCache::get_or_fetch tests
 // ---------------------------------------------------------------------------
 
-use std::time::Duration;
 use matrix_bot_sdk::helpers::ProfileCache;
 use matrix_bot_sdk::models::MatrixProfile;
+use std::time::Duration;
 
 #[tokio::test]
 async fn profile_cache_get_or_fetch_calls_fetch_when_missing() {

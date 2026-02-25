@@ -699,23 +699,26 @@ impl MatrixClient {
                     obj.get("type").and_then(Value::as_str),
                     obj.get("state_key").and_then(Value::as_str),
                     obj.get("content").and_then(Value::as_object),
-                ) {
-                    if ev_type == "m.space.child" {
-                        if content.is_empty() || content.get("via").is_none() {
-                            space.remove_child(state_key);
-                        } else {
-                            let suggested = content
-                                .get("suggested")
-                                .and_then(Value::as_bool)
-                                .unwrap_or(false);
-                            space.add_child(state_key, suggested);
-                        }
-                    } else if ev_type == "m.space.parent"
-                        && !content.is_empty() && content.get("via").is_some()
-                            && !space.parents.contains(&state_key.to_string()) {
-                                space.parents.push(state_key.to_string());
-                            }
+                )
+            {
+                if ev_type == "m.space.child" {
+                    if content.is_empty() || content.get("via").is_none() {
+                        space.remove_child(state_key);
+                    } else {
+                        let suggested = content
+                            .get("suggested")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
+                        space.add_child(state_key, suggested);
+                    }
+                } else if ev_type == "m.space.parent"
+                    && !content.is_empty()
+                    && content.get("via").is_some()
+                    && !space.parents.contains(&state_key.to_string())
+                {
+                    space.parents.push(state_key.to_string());
                 }
+            }
         }
 
         Ok(space)
@@ -850,10 +853,11 @@ impl MatrixClient {
             history.push(create_event.clone());
 
             if let Some(predecessor) = create_event.get("predecessor").and_then(Value::as_object)
-                && let Some(prev_room) = predecessor.get("room_id").and_then(Value::as_str) {
-                    current_room = prev_room.to_string();
-                    continue;
-                }
+                && let Some(prev_room) = predecessor.get("room_id").and_then(Value::as_str)
+            {
+                current_room = prev_room.to_string();
+                continue;
+            }
             break;
         }
 
@@ -1524,8 +1528,7 @@ impl MatrixClient {
     ) -> Option<String> {
         let stripped = mxc.strip_prefix("mxc://")?;
         let (server, media_id) = stripped.split_once('/')?;
-        
-        
+
         let base = self.homeserver().as_str().trim_end_matches('/');
         if let (Some(w), Some(h)) = (width, height) {
             Some(format!(
@@ -1595,14 +1598,14 @@ impl SynchronousMatrixClient {
                         if let Some(content) = event.content.as_object()
                             && let Some(membership) =
                                 content.get("membership").and_then(|v| v.as_str())
-                            {
-                                match membership {
-                                    "join" => handler.on_room_join(room_id, event),
-                                    "leave" => handler.on_room_leave(room_id, event),
-                                    "invite" => handler.on_room_invite(room_id, event),
-                                    _ => {}
-                                }
+                        {
+                            match membership {
+                                "join" => handler.on_room_join(room_id, event),
+                                "leave" => handler.on_room_leave(room_id, event),
+                                "invite" => handler.on_room_invite(room_id, event),
+                                _ => {}
                             }
+                        }
                     }
                     "m.room.create" => handler.on_room_upgraded(room_id, event),
                     _ => {}
@@ -1862,9 +1865,10 @@ impl DMs {
     pub async fn get_or_create_dm(&self, user_id: &str) -> anyhow::Result<String> {
         let cached = self.cached.read().await;
         if let Some(rooms) = cached.get(user_id)
-            && let Some(room_id) = rooms.first() {
-                return Ok(room_id.clone());
-            }
+            && let Some(room_id) = rooms.first()
+        {
+            return Ok(room_id.clone());
+        }
         drop(cached);
 
         let create = CreateRoom {

@@ -2,8 +2,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::RwLock;
@@ -88,7 +88,11 @@ impl CryptoClient {
         Ok(self.engine.encrypt_message(plaintext).await)
     }
 
-    pub async fn decrypt_message(&self, _room_id: &str, ciphertext: &Value) -> anyhow::Result<Value> {
+    pub async fn decrypt_message(
+        &self,
+        _room_id: &str,
+        ciphertext: &Value,
+    ) -> anyhow::Result<Value> {
         if let Some(str) = ciphertext.as_str() {
             let decrypted = self.engine.decrypt_message(str).await?;
             Ok(Value::String(decrypted))
@@ -99,16 +103,24 @@ impl CryptoClient {
 
     pub async fn is_room_encrypted(&self, room_id: &str) -> anyhow::Result<bool> {
         if let Some(client) = &self.client {
-            let state = client.get_room_state_event(room_id, "m.room.encryption", "").await;
+            let state = client
+                .get_room_state_event(room_id, "m.room.encryption", "")
+                .await;
             Ok(state.is_ok())
         } else {
             Ok(false)
         }
     }
 
-    pub async fn get_encryption_info(&self, room_id: &str) -> anyhow::Result<Option<EncryptionInfo>> {
+    pub async fn get_encryption_info(
+        &self,
+        room_id: &str,
+    ) -> anyhow::Result<Option<EncryptionInfo>> {
         if let Some(client) = &self.client {
-            match client.get_room_state_event(room_id, "m.room.encryption", "").await {
+            match client
+                .get_room_state_event(room_id, "m.room.encryption", "")
+                .await
+            {
                 Ok(value) => {
                     let info: EncryptionInfo = serde_json::from_value(value)?;
                     Ok(Some(info))
@@ -172,7 +184,11 @@ impl CryptoClient {
         Ok(Vec::new())
     }
 
-    pub async fn import_room_keys(&self, _encrypted_keys: &[u8], _passphrase: &str) -> anyhow::Result<RoomKeyImportResult> {
+    pub async fn import_room_keys(
+        &self,
+        _encrypted_keys: &[u8],
+        _passphrase: &str,
+    ) -> anyhow::Result<RoomKeyImportResult> {
         // Placeholder - real implementation needs matrix-sdk-crypto
         Ok(RoomKeyImportResult {
             imported_count: 0,
@@ -286,9 +302,15 @@ impl UnstableApis {
             .await
     }
 
-    pub async fn knock_room(&self, room_id_or_alias: &str, reason: Option<&str>) -> anyhow::Result<Value> {
+    pub async fn knock_room(
+        &self,
+        room_id_or_alias: &str,
+        reason: Option<&str>,
+    ) -> anyhow::Result<Value> {
         let encoded = crate::client::encode_path_component(room_id_or_alias);
-        let body = reason.map(|r| serde_json::json!({ "reason": r })).unwrap_or_default();
+        let body = reason
+            .map(|r| serde_json::json!({ "reason": r }))
+            .unwrap_or_default();
         self.client
             .raw_json(
                 reqwest::Method::POST,
@@ -300,7 +322,8 @@ impl UnstableApis {
 
     pub async fn get_threads(&self, room_id: &str, include: Option<&str>) -> anyhow::Result<Value> {
         let encoded = crate::client::encode_path_component(room_id);
-        let mut endpoint = format!("/_matrix/client/unstable/org.matrix.msc3440/rooms/{encoded}/threads");
+        let mut endpoint =
+            format!("/_matrix/client/unstable/org.matrix.msc3440/rooms/{encoded}/threads");
         if let Some(inc) = include {
             endpoint.push_str(&format!("?include={}", inc));
         }
@@ -321,9 +344,14 @@ impl UnstableApis {
             .await
     }
 
-    pub async fn space_summary(&self, room_id: &str, max_rooms_per_space: Option<u32>) -> anyhow::Result<Value> {
+    pub async fn space_summary(
+        &self,
+        room_id: &str,
+        max_rooms_per_space: Option<u32>,
+    ) -> anyhow::Result<Value> {
         let encoded = crate::client::encode_path_component(room_id);
-        let mut endpoint = format!("/_matrix/client/unstable/org.matrix.msc2946/rooms/{encoded}/hierarchy");
+        let mut endpoint =
+            format!("/_matrix/client/unstable/org.matrix.msc2946/rooms/{encoded}/hierarchy");
         if let Some(max) = max_rooms_per_space {
             endpoint.push_str(&format!("?max_rooms_per_space={}", max));
         }
@@ -334,11 +362,7 @@ impl UnstableApis {
 
     pub async fn get_media_config(&self) -> anyhow::Result<Value> {
         self.client
-            .raw_json(
-                reqwest::Method::GET,
-                "/_matrix/media/unstable/config",
-                None,
-            )
+            .raw_json(reqwest::Method::GET, "/_matrix/media/unstable/config", None)
             .await
     }
 }

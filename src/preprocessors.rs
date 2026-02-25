@@ -77,14 +77,16 @@ impl IPreprocessor for RichRepliesPreprocessor {
 
         let was_lenient = fallback_plain_body.is_empty() && fallback_sender.is_empty();
 
-        if !was_lenient
-            && let Some(obj) = content.as_object_mut() {
-                obj.insert("body".to_owned(), Value::String(reply_plain_body));
-                if let Some(html) = reply_html_body {
-                    obj.insert("format".to_owned(), Value::String("org.matrix.custom.html".to_owned()));
-                    obj.insert("formatted_body".to_owned(), Value::String(html));
-                }
+        if !was_lenient && let Some(obj) = content.as_object_mut() {
+            obj.insert("body".to_owned(), Value::String(reply_plain_body));
+            if let Some(html) = reply_html_body {
+                obj.insert(
+                    "format".to_owned(),
+                    Value::String("org.matrix.custom.html".to_owned()),
+                );
+                obj.insert("formatted_body".to_owned(), Value::String(html));
             }
+        }
 
         let info = RichReplyInfo {
             was_lenient,
@@ -96,10 +98,7 @@ impl IPreprocessor for RichRepliesPreprocessor {
         };
 
         if let Some(obj) = event.as_object_mut() {
-            obj.insert(
-                "mx_richreply".to_owned(),
-                serde_json::to_value(info)?,
-            );
+            obj.insert("mx_richreply".to_owned(), serde_json::to_value(info)?);
         }
 
         Ok(())
@@ -153,10 +152,10 @@ impl RichRepliesPreprocessor {
             let fallback = html[..end_pos]
                 .replace("<mx-reply>", "")
                 .replace("</mx-reply>", "");
-            
+
             let reply_start = end_pos + "</mx-reply>".len();
             let reply = html[reply_start..].to_owned();
-            
+
             let fallback_html = Self::extract_html_content(&fallback);
             (fallback_html, Some(reply))
         } else {

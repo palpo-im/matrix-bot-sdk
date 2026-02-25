@@ -2,8 +2,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use base64::engine::general_purpose::STANDARD_NO_PAD;
 use base64::Engine;
+use base64::engine::general_purpose::STANDARD_NO_PAD;
 use regex::Regex;
 use tokio::sync::RwLock;
 
@@ -225,7 +225,11 @@ impl Permalinks {
         if via.is_empty() {
             Self::room(room_id)
         } else {
-            let via_str = via.iter().map(|v| format!("via={v}")).collect::<Vec<_>>().join("&");
+            let via_str = via
+                .iter()
+                .map(|v| format!("via={v}"))
+                .collect::<Vec<_>>()
+                .join("&");
             format!("https://matrix.to/#/{room_id}?{via_str}")
         }
     }
@@ -238,7 +242,11 @@ impl Permalinks {
         if via.is_empty() {
             Self::event(room_id, event_id)
         } else {
-            let via_str = via.iter().map(|v| format!("via={v}")).collect::<Vec<_>>().join("&");
+            let via_str = via
+                .iter()
+                .map(|v| format!("via={v}"))
+                .collect::<Vec<_>>()
+                .join("&");
             format!("https://matrix.to/#/{room_id}/{event_id}?{via_str}")
         }
     }
@@ -413,4 +421,3 @@ pub fn validate_space_order_string(s: &str) -> bool {
     }
     s.chars().all(|c| c.is_ascii() && (' '..='~').contains(&c))
 }
-

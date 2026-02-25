@@ -40,9 +40,15 @@ async fn rust_sdk_crypto_storage_wraps_inner_provider() {
 async fn crypto_client_encrypts_and_decrypts() {
     let engine = CryptoEngine::new(vec![1, 2, 3, 4]);
     let crypto = CryptoClient::new(engine);
-    let encrypted = crypto.encrypt_message("!room:example.org", "hello matrix").await.expect("encrypt");
+    let encrypted = crypto
+        .encrypt_message("!room:example.org", "hello matrix")
+        .await
+        .expect("encrypt");
     let ciphertext = serde_json::Value::String(encrypted);
-    let decrypted = crypto.decrypt_message("!room:example.org", &ciphertext).await.expect("decrypt");
+    let decrypted = crypto
+        .decrypt_message("!room:example.org", &ciphertext)
+        .await
+        .expect("decrypt");
     assert_eq!(decrypted.as_str().unwrap(), "hello matrix");
 }
 

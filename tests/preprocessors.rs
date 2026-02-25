@@ -9,7 +9,7 @@ async fn rich_replies_preprocessor_can_be_created() {
 #[tokio::test]
 async fn rich_replies_preprocessor_parses_single_line_event() {
     let preprocessor = RichRepliesPreprocessor::new();
-    
+
     let original_event_id = "$original:example.org";
     let original_user_id = "@alice:example.org";
     let original_plain_text = "Hello world, this is text";
@@ -17,7 +17,7 @@ async fn rich_replies_preprocessor_parses_single_line_event() {
     let original_room_id = "!somewhere:example.org";
     let reply_plain_text = "This is the reply";
     let reply_html = "<i>This is the reply text</i>";
-    
+
     let mut event = json!({
         "content": {
             "m.relates_to": {
@@ -33,23 +33,43 @@ async fn rich_replies_preprocessor_parses_single_line_event() {
             )
         }
     });
-    
-    preprocessor.process(&mut event).await.expect("process should work");
-    
+
+    preprocessor
+        .process(&mut event)
+        .await
+        .expect("process should work");
+
     let content = event.get("content").unwrap();
-    assert_eq!(content.get("body").and_then(|v| v.as_str()), Some(reply_plain_text));
-    assert_eq!(content.get("formatted_body").and_then(|v| v.as_str()), Some(reply_html));
-    
+    assert_eq!(
+        content.get("body").and_then(|v| v.as_str()),
+        Some(reply_plain_text)
+    );
+    assert_eq!(
+        content.get("formatted_body").and_then(|v| v.as_str()),
+        Some(reply_html)
+    );
+
     let reply_info = event.get("mx_richreply").unwrap();
-    assert_eq!(reply_info.get("parent_event_id").and_then(|v| v.as_str()), Some(original_event_id));
-    assert_eq!(reply_info.get("fallback_sender").and_then(|v| v.as_str()), Some(original_user_id));
-    assert!(!reply_info.get("was_lenient").and_then(|v| v.as_bool()).unwrap());
+    assert_eq!(
+        reply_info.get("parent_event_id").and_then(|v| v.as_str()),
+        Some(original_event_id)
+    );
+    assert_eq!(
+        reply_info.get("fallback_sender").and_then(|v| v.as_str()),
+        Some(original_user_id)
+    );
+    assert!(
+        !reply_info
+            .get("was_lenient")
+            .and_then(|v| v.as_bool())
+            .unwrap()
+    );
 }
 
 #[tokio::test]
 async fn rich_replies_preprocessor_parses_multiline_event() {
     let preprocessor = RichRepliesPreprocessor::new();
-    
+
     let original_event_id = "$original:example.org";
     let original_user_id = "@alice:example.org";
     let original_plain_text = "Hello world\nTesting line 2";
@@ -57,7 +77,7 @@ async fn rich_replies_preprocessor_parses_multiline_event() {
     let original_room_id = "!somewhere:example.org";
     let reply_plain_text = "This is the reply\nWith two lines";
     let reply_html = "<i>This is the reply text</i><br /><p>With two lines</p>";
-    
+
     let mut event = json!({
         "content": {
             "m.relates_to": {
@@ -73,45 +93,66 @@ async fn rich_replies_preprocessor_parses_multiline_event() {
             )
         }
     });
-    
-    preprocessor.process(&mut event).await.expect("process should work");
-    
+
+    preprocessor
+        .process(&mut event)
+        .await
+        .expect("process should work");
+
     let reply_info = event.get("mx_richreply").unwrap();
-    assert_eq!(reply_info.get("parent_event_id").and_then(|v| v.as_str()), Some(original_event_id));
-    assert_eq!(reply_info.get("fallback_sender").and_then(|v| v.as_str()), Some(original_user_id));
-    assert!(reply_info.get("fallback_plain_body").and_then(|v| v.as_str()).unwrap().contains("Hello world"));
+    assert_eq!(
+        reply_info.get("parent_event_id").and_then(|v| v.as_str()),
+        Some(original_event_id)
+    );
+    assert_eq!(
+        reply_info.get("fallback_sender").and_then(|v| v.as_str()),
+        Some(original_user_id)
+    );
+    assert!(
+        reply_info
+            .get("fallback_plain_body")
+            .and_then(|v| v.as_str())
+            .unwrap()
+            .contains("Hello world")
+    );
 }
 
 #[tokio::test]
 async fn rich_replies_preprocessor_ignores_non_reply() {
     let preprocessor = RichRepliesPreprocessor::new();
-    
+
     let mut event = json!({
         "content": {
             "body": "This is a regular message"
         }
     });
-    
-    preprocessor.process(&mut event).await.expect("process should work");
-    
+
+    preprocessor
+        .process(&mut event)
+        .await
+        .expect("process should work");
+
     assert!(event.get("mx_richreply").is_none());
 }
 
 #[tokio::test]
 async fn rich_replies_preprocessor_handles_missing_content() {
     let preprocessor = RichRepliesPreprocessor::new();
-    
+
     let mut event = json!({
         "event_id": "$event"
     });
-    
-    preprocessor.process(&mut event).await.expect("process should work");
+
+    preprocessor
+        .process(&mut event)
+        .await
+        .expect("process should work");
 }
 
 #[tokio::test]
 async fn rich_replies_preprocessor_handles_missing_body() {
     let preprocessor = RichRepliesPreprocessor::new();
-    
+
     let mut event = json!({
         "content": {
             "m.relates_to": {
@@ -122,14 +163,17 @@ async fn rich_replies_preprocessor_handles_missing_body() {
             "msgtype": "m.text"
         }
     });
-    
-    preprocessor.process(&mut event).await.expect("process should work");
+
+    preprocessor
+        .process(&mut event)
+        .await
+        .expect("process should work");
 }
 
 #[tokio::test]
 async fn rich_replies_preprocessor_msc3676_reply() {
     let preprocessor = RichRepliesPreprocessor::new();
-    
+
     let mut event = json!({
         "content": {
             "m.relates_to": {
@@ -142,13 +186,29 @@ async fn rich_replies_preprocessor_msc3676_reply() {
             "url": "mxc://example.org/irrelevant"
         }
     });
-    
-    preprocessor.process(&mut event).await.expect("process should work");
-    
+
+    preprocessor
+        .process(&mut event)
+        .await
+        .expect("process should work");
+
     let reply_info = event.get("mx_richreply").unwrap();
-    assert!(reply_info.get("was_lenient").and_then(|v| v.as_bool()).unwrap());
-    assert_eq!(reply_info.get("parent_event_id").and_then(|v| v.as_str()), Some("$original"));
-    assert_eq!(reply_info.get("fallback_plain_body").and_then(|v| v.as_str()), Some(""));
+    assert!(
+        reply_info
+            .get("was_lenient")
+            .and_then(|v| v.as_bool())
+            .unwrap()
+    );
+    assert_eq!(
+        reply_info.get("parent_event_id").and_then(|v| v.as_str()),
+        Some("$original")
+    );
+    assert_eq!(
+        reply_info
+            .get("fallback_plain_body")
+            .and_then(|v| v.as_str()),
+        Some("")
+    );
 }
 
 #[tokio::test]

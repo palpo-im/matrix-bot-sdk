@@ -900,7 +900,10 @@ impl Intent {
         }
     }
 
-    pub fn with_storage(mut self, storage: Arc<dyn crate::storage::IAppserviceStorageProvider>) -> Self {
+    pub fn with_storage(
+        mut self,
+        storage: Arc<dyn crate::storage::IAppserviceStorageProvider>,
+    ) -> Self {
         self.storage = Some(storage);
         self
     }
@@ -915,11 +918,13 @@ impl Intent {
 
     pub async fn ensure_registered(&self) -> anyhow::Result<()> {
         if let Some(storage) = &self.storage
-            && storage.is_user_registered(&self.user_id).await? {
-                return Ok(());
-            }
+            && storage.is_user_registered(&self.user_id).await?
+        {
+            return Ok(());
+        }
 
-        let localpart = self.user_id
+        let localpart = self
+            .user_id
             .strip_prefix('@')
             .and_then(|s| s.split(':').next())
             .unwrap_or(&self.user_id);
@@ -963,7 +968,10 @@ impl Intent {
         self.client.join_room(room_id_or_alias).await
     }
 
-    pub async fn ensure_registered_and_joined(&self, room_id_or_alias: &str) -> anyhow::Result<String> {
+    pub async fn ensure_registered_and_joined(
+        &self,
+        room_id_or_alias: &str,
+    ) -> anyhow::Result<String> {
         self.ensure_registered().await?;
         self.ensure_joined(room_id_or_alias).await
     }
@@ -1011,7 +1019,9 @@ impl Intent {
         content: &Value,
     ) -> anyhow::Result<String> {
         self.ensure_registered_and_joined(room_id).await?;
-        self.client.send_state_event(room_id, event_type, state_key, content).await
+        self.client
+            .send_state_event(room_id, event_type, state_key, content)
+            .await
     }
 
     pub async fn send_message(&self, room_id: &str, body: &str) -> anyhow::Result<String> {
@@ -1071,7 +1081,9 @@ impl Intent {
         let content = json!({
             "algorithm": "m.megolm.v1.aes-sha2"
         });
-        self.client.send_state_event(room_id, "m.room.encryption", "", &content).await?;
+        self.client
+            .send_state_event(room_id, "m.room.encryption", "", &content)
+            .await?;
         Ok(())
     }
 
@@ -1088,15 +1100,23 @@ pub struct UnstableIntentApis {
 }
 
 impl UnstableIntentApis {
-    pub async fn knock_room(&self, room_id_or_alias: &str, reason: Option<&str>) -> anyhow::Result<String> {
+    pub async fn knock_room(
+        &self,
+        room_id_or_alias: &str,
+        reason: Option<&str>,
+    ) -> anyhow::Result<String> {
         self.intent.ensure_registered().await?;
         let encoded = utf8_percent_encode(room_id_or_alias, NON_ALPHANUMERIC).to_string();
         let body = reason.map(|r| json!({ "reason": r })).unwrap_or_default();
-        let response = self.intent.client.raw_json(
-            Method::POST,
-            &format!("/_matrix/client/unstable/knock/{encoded}"),
-            Some(body),
-        ).await?;
+        let response = self
+            .intent
+            .client
+            .raw_json(
+                Method::POST,
+                &format!("/_matrix/client/unstable/knock/{encoded}"),
+                Some(body),
+            )
+            .await?;
         response
             .get("room_id")
             .and_then(Value::as_str)
@@ -1107,11 +1127,14 @@ impl UnstableIntentApis {
     pub async fn get_room_hierarchy(&self, room_id: &str) -> anyhow::Result<Value> {
         self.intent.ensure_registered().await?;
         let encoded = utf8_percent_encode(room_id, NON_ALPHANUMERIC).to_string();
-        self.intent.client.raw_json(
-            Method::GET,
-            &format!("/_matrix/client/unstable/org.matrix.msc3266/rooms/{encoded}/hierarchy"),
-            None,
-        ).await
+        self.intent
+            .client
+            .raw_json(
+                Method::GET,
+                &format!("/_matrix/client/unstable/org.matrix.msc3266/rooms/{encoded}/hierarchy"),
+                None,
+            )
+            .await
     }
 }
 

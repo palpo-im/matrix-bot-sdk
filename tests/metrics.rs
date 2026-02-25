@@ -1,6 +1,6 @@
 use std::sync::{Arc, Mutex};
 
-use matrix_bot_sdk::metrics::{contexts::MetricContext, decorators, IMetricListener, Metrics};
+use matrix_bot_sdk::metrics::{IMetricListener, Metrics, contexts::MetricContext, decorators};
 
 struct MockMetricListener {
     counters: Mutex<Vec<(String, u64, MetricContext)>>,
@@ -47,9 +47,14 @@ struct SharedMockMetricListener {
 impl SharedMockMetricListener {
     fn new() -> (Self, Arc<MockMetricListener>) {
         let inner = Arc::new(MockMetricListener::new());
-        (Self { inner: Arc::clone(&inner) }, inner)
+        (
+            Self {
+                inner: Arc::clone(&inner),
+            },
+            inner,
+        )
     }
-    
+
     fn into_trait_object(self) -> Arc<dyn IMetricListener> {
         Arc::new(self)
     }
@@ -75,7 +80,7 @@ async fn metrics_add_listener() {
     let metrics = Metrics::new();
     let (shared, _mock) = SharedMockMetricListener::new();
     let listener: Arc<dyn IMetricListener> = shared.into_trait_object();
-    
+
     metrics.add_listener(listener).await;
 }
 
@@ -83,12 +88,12 @@ async fn metrics_add_listener() {
 async fn metrics_counter_notifies_listeners() {
     let metrics = Metrics::new();
     let (shared, mock) = SharedMockMetricListener::new();
-    
+
     metrics.add_listener(shared.into_trait_object()).await;
-    
+
     let ctx = MetricContext::default();
     metrics.counter("test.counter", 42, ctx).await;
-    
+
     let counters = mock.counters();
     assert_eq!(counters.len(), 1);
     assert_eq!(counters[0].0, "test.counter");
@@ -99,12 +104,12 @@ async fn metrics_counter_notifies_listeners() {
 async fn metrics_counter_with_context() {
     let metrics = Metrics::new();
     let (shared, mock) = SharedMockMetricListener::new();
-    
+
     metrics.add_listener(shared.into_trait_object()).await;
-    
+
     let ctx = MetricContext::default().with_tag("room", "!test:example.org");
     metrics.counter("events.received", 1, ctx).await;
-    
+
     let counters = mock.counters();
     assert_eq!(counters.len(), 1);
     assert!(counters[0].2.tags.contains_key("room"));
@@ -114,12 +119,12 @@ async fn metrics_counter_with_context() {
 async fn metrics_histogram_notifies_listeners() {
     let metrics = Metrics::new();
     let (shared, mock) = SharedMockMetricListener::new();
-    
+
     metrics.add_listener(shared.into_trait_object()).await;
-    
+
     let ctx = MetricContext::default();
     metrics.histogram("test.histogram", 123.45, ctx).await;
-    
+
     let histograms = mock.histograms();
     assert_eq!(histograms.len(), 1);
     assert_eq!(histograms[0].0, "test.histogram");
@@ -131,13 +136,13 @@ async fn metrics_multiple_listeners() {
     let metrics = Metrics::new();
     let (shared1, mock1) = SharedMockMetricListener::new();
     let (shared2, mock2) = SharedMockMetricListener::new();
-    
+
     metrics.add_listener(shared1.into_trait_object()).await;
     metrics.add_listener(shared2.into_trait_object()).await;
-    
+
     let ctx = MetricContext::default();
     metrics.counter("test.counter", 1, ctx).await;
-    
+
     assert_eq!(mock1.counters().len(), 1);
     assert_eq!(mock2.counters().len(), 1);
 }
@@ -146,14 +151,14 @@ async fn metrics_multiple_listeners() {
 async fn metrics_multiple_counters() {
     let metrics = Metrics::new();
     let (shared, mock) = SharedMockMetricListener::new();
-    
+
     metrics.add_listener(shared.into_trait_object()).await;
-    
+
     let ctx = MetricContext::default();
     metrics.counter("counter1", 1, ctx.clone()).await;
     metrics.counter("counter2", 2, ctx.clone()).await;
     metrics.counter("counter1", 3, ctx).await;
-    
+
     let counters = mock.counters();
     assert_eq!(counters.len(), 3);
 }
@@ -161,7 +166,7 @@ async fn metrics_multiple_counters() {
 #[tokio::test]
 async fn metrics_no_listener_no_panic() {
     let metrics = Metrics::new();
-    
+
     let ctx = MetricContext::default();
     metrics.counter("test.counter", 1, ctx.clone()).await;
     metrics.histogram("test.histogram", 1.0, ctx).await;
@@ -171,14 +176,14 @@ async fn metrics_no_listener_no_panic() {
 async fn decorator_observe_duration() {
     let metrics = Metrics::new();
     let (shared, mock) = SharedMockMetricListener::new();
-    
+
     metrics.add_listener(shared.into_trait_object()).await;
-    
+
     let ctx = MetricContext::default();
     let result = decorators::observe_duration(&metrics, "test.duration", ctx, async { 42 }).await;
-    
+
     assert_eq!(result, 42);
-    
+
     let histograms = mock.histograms();
     assert_eq!(histograms.len(), 1);
     assert_eq!(histograms[0].0, "test.duration");
@@ -189,18 +194,18 @@ async fn decorator_observe_duration() {
 async fn decorator_observe_duration_async_operation() {
     let metrics = Metrics::new();
     let (shared, mock) = SharedMockMetricListener::new();
-    
+
     metrics.add_listener(shared.into_trait_object()).await;
-    
+
     let ctx = MetricContext::default();
     let result = decorators::observe_duration(&metrics, "test.sleep", ctx, async {
         tokio::time::sleep(tokio::time::Duration::from_millis(10)).await;
         "done"
     })
     .await;
-    
+
     assert_eq!(result, "done");
-    
+
     let histograms = mock.histograms();
     assert_eq!(histograms.len(), 1);
     assert!(histograms[0].1 >= 10.0);
@@ -209,7 +214,7 @@ async fn decorator_observe_duration_async_operation() {
 #[test]
 fn metric_context_with_tag() {
     let ctx = MetricContext::default().with_tag("key", "value");
-    
+
     assert_eq!(ctx.tags.get("key"), Some(&"value".to_owned()));
 }
 
@@ -218,7 +223,7 @@ fn metric_context_multiple_tags() {
     let ctx = MetricContext::default()
         .with_tag("key1", "value1")
         .with_tag("key2", "value2");
-    
+
     assert_eq!(ctx.tags.get("key1"), Some(&"value1".to_owned()));
     assert_eq!(ctx.tags.get("key2"), Some(&"value2".to_owned()));
 }
@@ -226,7 +231,7 @@ fn metric_context_multiple_tags() {
 #[test]
 fn metric_context_default_empty() {
     let ctx = MetricContext::default();
-    
+
     assert!(ctx.tags.is_empty());
 }
 
@@ -260,7 +265,9 @@ async fn metrics_parent_hierarchical_naming() {
     let ctx = MetricContext::default();
     metrics.counter("matrix.rooms.joined", 1, ctx.clone()).await;
     metrics.counter("matrix.rooms.left", 1, ctx.clone()).await;
-    metrics.counter("matrix.messages.sent", 5, ctx.clone()).await;
+    metrics
+        .counter("matrix.messages.sent", 5, ctx.clone())
+        .await;
 
     let counters = mock.counters();
     assert_eq!(counters.len(), 3);
@@ -306,7 +313,10 @@ async fn metrics_time_series_min_max() {
 
     let histograms = mock.histograms();
     let min = histograms.iter().map(|h| h.1).fold(f64::INFINITY, f64::min);
-    let max = histograms.iter().map(|h| h.1).fold(f64::NEG_INFINITY, f64::max);
+    let max = histograms
+        .iter()
+        .map(|h| h.1)
+        .fold(f64::NEG_INFINITY, f64::max);
     let sum: f64 = histograms.iter().map(|h| h.1).sum();
 
     assert!((min - 25.0).abs() < 0.001);

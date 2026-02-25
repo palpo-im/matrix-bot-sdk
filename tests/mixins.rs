@@ -1,4 +1,6 @@
-use matrix_bot_sdk::mixins::{AutojoinUpgradedRoomsMixin, DefaultAutojoinRoomsMixin, DefaultAutojoinUpgradedRoomsMixin};
+use matrix_bot_sdk::mixins::{
+    AutojoinUpgradedRoomsMixin, DefaultAutojoinRoomsMixin, DefaultAutojoinUpgradedRoomsMixin,
+};
 
 #[test]
 fn default_autojoin_rooms_mixin_can_be_created() {

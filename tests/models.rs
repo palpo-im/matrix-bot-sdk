@@ -2,10 +2,18 @@ use std::str::FromStr;
 use std::time::Duration;
 
 use matrix_bot_sdk::helpers::{
-    parse_entity, MatrixEntity, MatrixGlob, ProfileCache, RichReply, RoomAlias, RoomID, UnpaddedBase64, UserID,
+    MatrixEntity, MatrixGlob, ProfileCache, RichReply, RoomAlias, RoomID, UnpaddedBase64, UserID,
+    parse_entity,
 };
-use matrix_bot_sdk::models::events::{converter, AliasesEvent, CreateEvent, EncryptionEvent, EventKind, EventRedactedError, JoinRule, JoinRulesEvent, Membership, MembershipEvent, MessageEvent, PowerLevelsEvent, RedactionEvent, RoomAvatarEvent, RoomNameEvent, RoomTopicEvent};
-use matrix_bot_sdk::models::{MatrixError, MatrixProfile, MXCUrl, PLManager, PowerLevels, Presence, ROOM_ADMIN_PL, ROOM_CREATOR_PL, Space};
+use matrix_bot_sdk::models::events::{
+    AliasesEvent, CreateEvent, EncryptionEvent, EventKind, EventRedactedError, JoinRule,
+    JoinRulesEvent, Membership, MembershipEvent, MessageEvent, PowerLevelsEvent, RedactionEvent,
+    RoomAvatarEvent, RoomNameEvent, RoomTopicEvent, converter,
+};
+use matrix_bot_sdk::models::{
+    MXCUrl, MatrixError, MatrixProfile, PLManager, PowerLevels, Presence, ROOM_ADMIN_PL,
+    ROOM_CREATOR_PL, Space,
+};
 use serde_json::json;
 
 #[test]
@@ -183,7 +191,10 @@ async fn profile_cache_stores_and_retrieves() {
     assert!(cached.is_some());
     let cached = cached.unwrap();
     assert_eq!(cached.displayname, Some("Alice".to_owned()));
-    assert_eq!(cached.avatar_url, Some("mxc://example.org/avatar".to_owned()));
+    assert_eq!(
+        cached.avatar_url,
+        Some("mxc://example.org/avatar".to_owned())
+    );
 }
 
 #[test]
@@ -240,7 +251,10 @@ fn event_converter_maps_custom_kind() {
     });
 
     let event = converter::parse_event(&raw).expect("event parses");
-    assert_eq!(event.kind, EventKind::Custom("org.example.custom".to_owned()));
+    assert_eq!(
+        event.kind,
+        EventKind::Custom("org.example.custom".to_owned())
+    );
 }
 
 #[test]
@@ -334,7 +348,9 @@ fn power_levels_serializes_correctly() {
         redact: 50,
         kick: 50,
         invite: 50,
-        users: [("@alice:example.org".to_owned(), 100)].into_iter().collect(),
+        users: [("@alice:example.org".to_owned(), 100)]
+            .into_iter()
+            .collect(),
         events: Default::default(),
         notifications: Default::default(),
     };
@@ -398,11 +414,23 @@ fn membership_event_parses_correctly() {
 
 #[test]
 fn membership_enum_serializes_correctly() {
-    assert_eq!(serde_json::to_string(&Membership::Invite).unwrap(), "\"invite\"");
-    assert_eq!(serde_json::to_string(&Membership::Join).unwrap(), "\"join\"");
-    assert_eq!(serde_json::to_string(&Membership::Leave).unwrap(), "\"leave\"");
+    assert_eq!(
+        serde_json::to_string(&Membership::Invite).unwrap(),
+        "\"invite\""
+    );
+    assert_eq!(
+        serde_json::to_string(&Membership::Join).unwrap(),
+        "\"join\""
+    );
+    assert_eq!(
+        serde_json::to_string(&Membership::Leave).unwrap(),
+        "\"leave\""
+    );
     assert_eq!(serde_json::to_string(&Membership::Ban).unwrap(), "\"ban\"");
-    assert_eq!(serde_json::to_string(&Membership::Knock).unwrap(), "\"knock\"");
+    assert_eq!(
+        serde_json::to_string(&Membership::Knock).unwrap(),
+        "\"knock\""
+    );
 }
 
 #[test]
@@ -457,10 +485,22 @@ fn join_rules_event_parses_correctly() {
 
 #[test]
 fn join_rule_serializes_correctly() {
-    assert_eq!(serde_json::to_string(&JoinRule::Public).unwrap(), "\"public\"");
-    assert_eq!(serde_json::to_string(&JoinRule::Invite).unwrap(), "\"invite\"");
-    assert_eq!(serde_json::to_string(&JoinRule::Knock).unwrap(), "\"knock\"");
-    assert_eq!(serde_json::to_string(&JoinRule::Private).unwrap(), "\"private\"");
+    assert_eq!(
+        serde_json::to_string(&JoinRule::Public).unwrap(),
+        "\"public\""
+    );
+    assert_eq!(
+        serde_json::to_string(&JoinRule::Invite).unwrap(),
+        "\"invite\""
+    );
+    assert_eq!(
+        serde_json::to_string(&JoinRule::Knock).unwrap(),
+        "\"knock\""
+    );
+    assert_eq!(
+        serde_json::to_string(&JoinRule::Private).unwrap(),
+        "\"private\""
+    );
 }
 
 #[test]
@@ -703,7 +743,10 @@ fn matrix_profile_avatar_url_resolved_returns_url_when_present() {
         displayname: Some("Alice".to_owned()),
         avatar_url: Some("mxc://example.org/avatar".to_owned()),
     };
-    assert_eq!(profile.avatar_url_resolved(), Some("mxc://example.org/avatar"));
+    assert_eq!(
+        profile.avatar_url_resolved(),
+        Some("mxc://example.org/avatar")
+    );
 }
 
 // ---------------------------------------------------------------------------

@@ -40,11 +40,11 @@ async fn simple_retry_join_strategy_succeeds_on_first_try() {
         Duration::from_millis(0),
         Duration::from_millis(10),
     ]);
-    
-    let result = strategy.retry(|| {
-        async { Ok("!void:example.org".to_owned()) }
-    }).await;
-    
+
+    let result = strategy
+        .retry(|| async { Ok("!void:example.org".to_owned()) })
+        .await;
+
     assert!(result.is_ok());
 }
 
@@ -55,20 +55,22 @@ async fn simple_retry_join_strategy_retries_on_failure() {
         Duration::from_millis(10),
         Duration::from_millis(20),
     ]);
-    
+
     let mut attempts = 0;
-    let result = strategy.retry(|| {
-        attempts += 1;
-        let current_attempts = attempts;
-        async move {
-            if current_attempts < 3 {
-                Err(anyhow::anyhow!("Simulated failure"))
-            } else {
-                Ok("!void:example.org".to_owned())
+    let result = strategy
+        .retry(|| {
+            attempts += 1;
+            let current_attempts = attempts;
+            async move {
+                if current_attempts < 3 {
+                    Err(anyhow::anyhow!("Simulated failure"))
+                } else {
+                    Ok("!void:example.org".to_owned())
+                }
             }
-        }
-    }).await;
-    
+        })
+        .await;
+
     assert!(result.is_ok());
 }
 
@@ -78,11 +80,16 @@ async fn simple_retry_join_strategy_fails_after_all_attempts() {
         Duration::from_millis(0),
         Duration::from_millis(10),
     ]);
-    
-    let result = strategy.retry(|| {
-        async { Err(anyhow::anyhow!("Simulated failure")) }
-    }).await;
-    
+
+    let result = strategy
+        .retry(|| async { Err(anyhow::anyhow!("Simulated failure")) })
+        .await;
+
     assert!(result.is_err());
-    assert!(result.unwrap_err().to_string().contains("Simulated failure"));
+    assert!(
+        result
+            .unwrap_err()
+            .to_string()
+            .contains("Simulated failure")
+    );
 }

@@ -3,8 +3,7 @@ use std::sync::{Arc, RwLock};
 
 use tracing::Level;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-#[derive(Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
 pub enum LogLevel {
     Trace = 0,
     Debug = 1,
@@ -14,7 +13,6 @@ pub enum LogLevel {
     Error = 4,
     Silent = 5,
 }
-
 
 pub trait ILogger: Send + Sync {
     fn log(&self, level: Level, module: &str, message: &str);

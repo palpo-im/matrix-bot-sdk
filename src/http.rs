@@ -84,8 +84,8 @@ pub async fn request<R: Request>(
 }
 
 pub mod b64 {
-    use base64::engine::general_purpose::STANDARD_NO_PAD;
     use base64::Engine;
+    use base64::engine::general_purpose::STANDARD_NO_PAD;
 
     pub fn encode_unpadded(bytes: &[u8]) -> String {
         STANDARD_NO_PAD.encode(bytes)
