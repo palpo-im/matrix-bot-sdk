@@ -1,19 +1,20 @@
 ﻿[package]
 name = "matrix-bot-sdk"
-version = "0.2.2"
+version = "0.2.3"
 edition = "2024"
 authors = ["Palpo Teams"]
 license = "Apache-2.0"
 description = "Rust SDK for Matrix bots and application services"
 repository = "https://github.com/palpo-im/matrix-bot-sdk"
 keywords = ["matrix", "bot", "sdk", "chat", "appservice"]
+rust-version = "1.91"
 
 [dependencies]
 # Async runtime
 tokio = { version = "1", features = ["full"] }
 
 # HTTP client
-reqwest = { version = "0.12", features = ["json", "stream"] }
+reqwest = { version = "0.13", features = ["json", "stream"] }
 
 # Serialization
 serde = { version = "1", features = ["derive"] }
@@ -62,7 +63,7 @@ uuid = { version = "1", features = ["v4", "serde"] }
 zeroize = "1"
 
 # Optional: SQLite for storage
-rusqlite = { version = "0.32", optional = true }
+rusqlite = { version = "0.38", optional = true }
 
 # Optional: PostgreSQL for storage
 tokio-postgres = { version = "0.7", optional = true, features = [
@@ -76,7 +77,7 @@ tokio-postgres = { version = "0.7", optional = true, features = [
 # vodozemac = { version = "0.9", optional = true }
 
 # RUMA - Matrix protocol types
-ruma = { version = "0.11", features = [
+ruma = { version = "0.14", features = [
     "client-api-c",
     "appservice-api-c",
     "federation-api-c",
@@ -92,7 +93,7 @@ tokio-test = "0.4"
 wiremock = "0.6"
 pretty_assertions = "1"
 tempfile = "3"
-mockito = "1.7.2"
+mockito = "1"
 
 [features]
 default = []
