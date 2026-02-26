@@ -1203,7 +1203,8 @@ impl MatrixBridge {
             .underlying_client()
             .set_account_data(REMOTE_USER_INFO_ACCOUNT_DATA_EVENT_TYPE, &value)
             .await?;
-        self.update_remote_user_mapping(user_intent.user_id(), id).await
+        self.update_remote_user_mapping(user_intent.user_id(), id)
+            .await
     }
 
     /// Gets information about a remote room.
@@ -1245,9 +1246,13 @@ impl MatrixBridge {
     }
 
     /// Gets the Matrix room ID for the provided remote room ID.
-    pub async fn get_matrix_room_id_for_remote(&self, remote_room_id: &str) -> anyhow::Result<String> {
+    pub async fn get_matrix_room_id_for_remote(
+        &self,
+        remote_room_id: &str,
+    ) -> anyhow::Result<String> {
         self.bot_intent.ensure_registered().await?;
-        let event_type = format!("{REMOTE_ROOM_MAP_ACCOUNT_DATA_EVENT_TYPE_PREFIX}.{remote_room_id}");
+        let event_type =
+            format!("{REMOTE_ROOM_MAP_ACCOUNT_DATA_EVENT_TYPE_PREFIX}.{remote_room_id}");
         let value = self
             .bot_intent
             .underlying_client()
@@ -1263,7 +1268,8 @@ impl MatrixBridge {
     /// Gets a Matrix user intent for the provided remote user ID.
     pub async fn get_intent_for_remote(&self, remote_user_id: &str) -> anyhow::Result<Intent> {
         self.bot_intent.ensure_registered().await?;
-        let event_type = format!("{REMOTE_USER_MAP_ACCOUNT_DATA_EVENT_TYPE_PREFIX}.{remote_user_id}");
+        let event_type =
+            format!("{REMOTE_USER_MAP_ACCOUNT_DATA_EVENT_TYPE_PREFIX}.{remote_user_id}");
         let value = self
             .bot_intent
             .underlying_client()
@@ -1285,7 +1291,8 @@ impl MatrixBridge {
         matrix_user_id: &str,
         remote_user_id: &str,
     ) -> anyhow::Result<()> {
-        let event_type = format!("{REMOTE_USER_MAP_ACCOUNT_DATA_EVENT_TYPE_PREFIX}.{remote_user_id}");
+        let event_type =
+            format!("{REMOTE_USER_MAP_ACCOUNT_DATA_EVENT_TYPE_PREFIX}.{remote_user_id}");
         self.bot_intent
             .underlying_client()
             .set_account_data(&event_type, &json!({ "id": matrix_user_id }))
@@ -1297,7 +1304,8 @@ impl MatrixBridge {
         matrix_room_id: &str,
         remote_room_id: &str,
     ) -> anyhow::Result<()> {
-        let event_type = format!("{REMOTE_ROOM_MAP_ACCOUNT_DATA_EVENT_TYPE_PREFIX}.{remote_room_id}");
+        let event_type =
+            format!("{REMOTE_ROOM_MAP_ACCOUNT_DATA_EVENT_TYPE_PREFIX}.{remote_room_id}");
         self.bot_intent
             .underlying_client()
             .set_account_data(&event_type, &json!({ "id": matrix_room_id }))
@@ -1366,9 +1374,7 @@ impl UnstableAppserviceApis for Appservice {
             .client
             .raw_json(
                 Method::POST,
-                &format!(
-                    "/_matrix/client/unstable/org.matrix.msc2716/rooms/{room_id}/batch_send"
-                ),
+                &format!("/_matrix/client/unstable/org.matrix.msc2716/rooms/{room_id}/batch_send"),
                 Some(body),
             )
             .await?;
@@ -1384,7 +1390,11 @@ impl UnstableAppserviceApis for Appservice {
     ) -> anyhow::Result<String> {
         let room_id = utf8_percent_encode(room_id, NON_ALPHANUMERIC).to_string();
         let event_type = utf8_percent_encode(event_type, NON_ALPHANUMERIC).to_string();
-        let txn_id = format!("{}__inc_appts{}", chrono::Utc::now().timestamp_millis(), Uuid::new_v4());
+        let txn_id = format!(
+            "{}__inc_appts{}",
+            chrono::Utc::now().timestamp_millis(),
+            Uuid::new_v4()
+        );
         let txn_id = utf8_percent_encode(&txn_id, NON_ALPHANUMERIC).to_string();
         let response = self
             .client
