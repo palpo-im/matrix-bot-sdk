@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use anyhow::Context;
@@ -58,6 +59,7 @@ pub struct MatrixClient {
     impersonated_user_id: Arc<RwLock<Option<String>>>,
     impersonated_device_id: Arc<RwLock<Option<String>>>,
     join_strategy: Arc<RwLock<Option<Arc<dyn crate::strategies::JoinRoomStrategy>>>>,
+    stop_syncing: Arc<AtomicBool>,
 }
 
 impl MatrixClient {
@@ -71,6 +73,7 @@ impl MatrixClient {
             impersonated_user_id: Arc::new(RwLock::new(None)),
             impersonated_device_id: Arc::new(RwLock::new(None)),
             join_strategy: Arc::new(RwLock::new(None)),
+            stop_syncing: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -125,6 +128,23 @@ impl MatrixClient {
 
     pub fn unstable_apis(&self) -> crate::e2ee::UnstableApis {
         crate::e2ee::UnstableApis::new(self.clone())
+    }
+
+    pub async fn get_identity_server_client(
+        &self,
+        identity_server_name: &str,
+    ) -> anyhow::Result<crate::identity::IdentityClient> {
+        let oidc_token = self.get_openid_connect_token().await?;
+        let access_token = oidc_token
+            .get("access_token")
+            .and_then(Value::as_str)
+            .context("missing access_token in OpenID token response")?;
+        let server_url = Url::parse(&format!("https://{identity_server_name}"))?;
+        Ok(crate::identity::IdentityClient::new(
+            access_token,
+            server_url,
+            Arc::new(self.clone()),
+        ))
     }
 
     pub async fn raw_json(
@@ -268,6 +288,30 @@ impl MatrixClient {
         &self,
         since: Option<&str>,
     ) -> anyhow::Result<Vec<crate::models::events::RoomEvent>> {
+        let (events, _) = self.sync_once_internal(since).await?;
+        Ok(events)
+    }
+
+    pub async fn start(&self) -> anyhow::Result<()> {
+        self.stop_syncing.store(false, Ordering::Relaxed);
+        let mut since: Option<String> = None;
+        while !self.stop_syncing.load(Ordering::Relaxed) {
+            let (_, next_batch) = self.sync_once_internal(since.as_deref()).await?;
+            if let Some(next_batch) = next_batch {
+                since = Some(next_batch);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn stop(&self) {
+        self.stop_syncing.store(true, Ordering::Relaxed);
+    }
+
+    async fn sync_once_internal(
+        &self,
+        since: Option<&str>,
+    ) -> anyhow::Result<(Vec<crate::models::events::RoomEvent>, Option<String>)> {
         let endpoint = match since {
             Some(since_token) => format!("/_matrix/client/v3/sync?since={since_token}"),
             None => "/_matrix/client/v3/sync".to_owned(),
@@ -287,7 +331,11 @@ impl MatrixClient {
             .and_then(|v| v.get("join"))
             .and_then(Value::as_object)
         else {
-            return Ok(events);
+            let next_batch = payload
+                .get("next_batch")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned);
+            return Ok((events, next_batch));
         };
 
         for (room_id, room) in joined_rooms {
@@ -314,7 +362,12 @@ impl MatrixClient {
             }
         }
 
-        Ok(events)
+        let next_batch = payload
+            .get("next_batch")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned);
+
+        Ok((events, next_batch))
     }
 }
 
@@ -400,6 +453,10 @@ impl MatrixClient {
         }
     }
 
+    pub async fn get_presence_status_for(&self, user_id: &str) -> anyhow::Result<Presence> {
+        self.get_presence_status(user_id).await
+    }
+
     pub async fn set_presence_status(
         &self,
         status: Presence,
@@ -453,6 +510,14 @@ impl MatrixClient {
                 .unwrap_or(false),
         })
     }
+
+    pub async fn get_who_am_i(&self) -> anyhow::Result<Account> {
+        self.whoami().await
+    }
+
+    pub async fn get_user_profile(&self, user_id: &str) -> anyhow::Result<MatrixProfile> {
+        self.profile(user_id).await
+    }
 }
 
 impl MatrixClient {
@@ -501,37 +566,102 @@ impl MatrixClient {
         Ok(members)
     }
 
+    pub async fn get_joined_room_members_with_profiles(
+        &self,
+        room_id: &str,
+    ) -> anyhow::Result<BTreeMap<String, JoinedMemberProfile>> {
+        let room_id = encode_path_component(room_id);
+        let response = self
+            .http
+            .send_json(
+                Method::GET,
+                &format!("/_matrix/client/v3/rooms/{room_id}/joined_members"),
+                Some(&self.token().await),
+                None,
+            )
+            .await?;
+
+        let profiles = response
+            .get("joined")
+            .and_then(Value::as_object)
+            .map(|obj| {
+                obj.iter()
+                    .map(|(user_id, profile)| {
+                        let profile = JoinedMemberProfile {
+                            display_name: profile
+                                .get("display_name")
+                                .and_then(Value::as_str)
+                                .map(ToOwned::to_owned),
+                            avatar_url: profile
+                                .get("avatar_url")
+                                .and_then(Value::as_str)
+                                .map(ToOwned::to_owned),
+                        };
+                        (user_id.clone(), profile)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        Ok(profiles)
+    }
+
     pub async fn get_room_members(
         &self,
         room_id: &str,
         membership: Option<Membership>,
         not_membership: Option<Membership>,
     ) -> anyhow::Result<Vec<MembershipEvent>> {
+        self.get_room_members_at(room_id, membership, not_membership, None)
+            .await
+    }
+
+    pub async fn get_all_room_members(
+        &self,
+        room_id: &str,
+        at_token: Option<&str>,
+    ) -> anyhow::Result<Vec<MembershipEvent>> {
+        self.get_room_members_at(room_id, None, None, at_token)
+            .await
+    }
+
+    pub async fn get_room_members_by_membership(
+        &self,
+        room_id: &str,
+        membership: Membership,
+        at_token: Option<&str>,
+    ) -> anyhow::Result<Vec<MembershipEvent>> {
+        self.get_room_members_at(room_id, Some(membership), None, at_token)
+            .await
+    }
+
+    pub async fn get_room_members_without_membership(
+        &self,
+        room_id: &str,
+        not_membership: Membership,
+        at_token: Option<&str>,
+    ) -> anyhow::Result<Vec<MembershipEvent>> {
+        self.get_room_members_at(room_id, None, Some(not_membership), at_token)
+            .await
+    }
+
+    pub async fn get_room_members_at(
+        &self,
+        room_id: &str,
+        membership: Option<Membership>,
+        not_membership: Option<Membership>,
+        at_token: Option<&str>,
+    ) -> anyhow::Result<Vec<MembershipEvent>> {
         let room_id_enc = encode_path_component(room_id);
         let mut query = Vec::new();
         if let Some(m) = membership {
-            query.push(format!(
-                "membership={}",
-                match m {
-                    Membership::Invite => "invite",
-                    Membership::Join => "join",
-                    Membership::Knock => "knock",
-                    Membership::Leave => "leave",
-                    Membership::Ban => "ban",
-                }
-            ));
+            query.push(format!("membership={}", membership_to_query_value(m)));
         }
         if let Some(m) = not_membership {
-            query.push(format!(
-                "not_membership={}",
-                match m {
-                    Membership::Invite => "invite",
-                    Membership::Join => "join",
-                    Membership::Knock => "knock",
-                    Membership::Leave => "leave",
-                    Membership::Ban => "ban",
-                }
-            ));
+            query.push(format!("not_membership={}", membership_to_query_value(m)));
+        }
+        if let Some(token) = at_token {
+            query.push(format!("at={}", encode_path_component(token)));
         }
         let endpoint = if query.is_empty() {
             format!("/_matrix/client/v3/rooms/{room_id_enc}/members")
@@ -553,7 +683,11 @@ impl MatrixClient {
             .map(|arr| {
                 arr.iter()
                     .filter_map(|v| {
-                        let user_id = v.get("content")?.get("user_id")?.as_str()?;
+                        let user_id = v.get("state_key").and_then(Value::as_str).or_else(|| {
+                            v.get("content")
+                                .and_then(|c| c.get("user_id"))
+                                .and_then(Value::as_str)
+                        })?;
                         let membership_str = v
                             .get("content")?
                             .get("membership")?
@@ -597,9 +731,140 @@ impl MatrixClient {
             .unwrap_or_else(|| Ok(Vec::new()))
     }
 
-    pub async fn get_room_create_event(&self, room_id: &str) -> anyhow::Result<Value> {
-        self.get_room_state_event(room_id, "m.room.create", "")
+    pub async fn get_room_state_events(
+        &self,
+        room_id: &str,
+        event_type: &str,
+        state_key: &str,
+    ) -> anyhow::Result<Value> {
+        self.get_room_state_event_content(room_id, event_type, state_key)
             .await
+    }
+
+    pub async fn get_room_create_event(&self, room_id: &str) -> anyhow::Result<Value> {
+        self.get_room_state_event_body(room_id, "m.room.create", "")
+            .await
+    }
+
+    pub async fn user_has_power_level_for(
+        &self,
+        user_id: &str,
+        room_id: &str,
+        event_type: &str,
+        is_state: bool,
+    ) -> anyhow::Result<bool> {
+        let power_levels_value = self
+            .get_room_state_event_content(room_id, "m.room.power_levels", "")
+            .await?;
+        let power_levels: crate::models::PowerLevels = serde_json::from_value(power_levels_value)
+            .unwrap_or_else(|_| crate::models::PowerLevels::default());
+        let manager = crate::models::PLManager::new(power_levels);
+
+        let mut required_power = if is_state {
+            manager.power_levels.state_default
+        } else {
+            manager.power_levels.events_default
+        };
+        if let Some(required_event_level) = manager.power_levels.events.get(event_type) {
+            required_power = *required_event_level;
+        }
+
+        Ok(manager.user_level(user_id) >= required_power)
+    }
+
+    pub async fn user_has_power_level_for_action(
+        &self,
+        user_id: &str,
+        room_id: &str,
+        action: PowerLevelAction,
+    ) -> anyhow::Result<bool> {
+        let power_levels_value = self
+            .get_room_state_event_content(room_id, "m.room.power_levels", "")
+            .await?;
+        let power_levels: crate::models::PowerLevels = serde_json::from_value(power_levels_value)
+            .unwrap_or_else(|_| crate::models::PowerLevels::default());
+        let manager = crate::models::PLManager::new(power_levels);
+        let required_power = match action {
+            PowerLevelAction::Ban => manager.power_levels.ban,
+            PowerLevelAction::Invite => manager.power_levels.invite,
+            PowerLevelAction::Kick => manager.power_levels.kick,
+            PowerLevelAction::RedactEvents => manager.power_levels.redact,
+            PowerLevelAction::NotifyRoom => manager.power_levels.notify_whole_room_level(),
+        };
+        Ok(manager.user_level(user_id) >= required_power)
+    }
+
+    pub async fn calculate_power_level_change_bounds_on(
+        &self,
+        target_user_id: &str,
+        room_id: &str,
+    ) -> anyhow::Result<PowerLevelBounds> {
+        let my_user_id = self.get_user_id().await?;
+        let can_change = self
+            .user_has_power_level_for(&my_user_id, room_id, "m.room.power_levels", true)
+            .await?;
+        if !can_change {
+            return Ok(PowerLevelBounds {
+                can_modify: false,
+                maximum_possible_level: 0,
+            });
+        }
+
+        let power_levels_value = self
+            .get_room_state_event_content(room_id, "m.room.power_levels", "")
+            .await?;
+        let power_levels: crate::models::PowerLevels = serde_json::from_value(power_levels_value)
+            .unwrap_or_else(|_| crate::models::PowerLevels::default());
+        let manager = crate::models::PLManager::new(power_levels);
+
+        let target_user_power = manager.user_level(target_user_id);
+        let my_user_power = manager.user_level(&my_user_id);
+
+        if my_user_id == target_user_id {
+            return Ok(PowerLevelBounds {
+                can_modify: true,
+                maximum_possible_level: my_user_power,
+            });
+        }
+        if target_user_power >= my_user_power {
+            return Ok(PowerLevelBounds {
+                can_modify: false,
+                maximum_possible_level: my_user_power,
+            });
+        }
+        Ok(PowerLevelBounds {
+            can_modify: true,
+            maximum_possible_level: my_user_power,
+        })
+    }
+
+    pub async fn set_user_power_level(
+        &self,
+        user_id: &str,
+        room_id: &str,
+        new_level: i64,
+    ) -> anyhow::Result<()> {
+        let mut current_levels = self
+            .get_room_state_event_content(room_id, "m.room.power_levels", "")
+            .await
+            .unwrap_or_else(|_| json!({}));
+        if !current_levels.is_object() {
+            current_levels = json!({});
+        }
+        let Some(obj) = current_levels.as_object_mut() else {
+            anyhow::bail!("power levels state is not a JSON object");
+        };
+        let users = obj
+            .entry("users")
+            .or_insert_with(|| Value::Object(serde_json::Map::new()));
+        let Some(users_obj) = users.as_object_mut() else {
+            anyhow::bail!("power levels users is not a JSON object");
+        };
+        users_obj.insert(user_id.to_owned(), Value::from(new_level));
+
+        self.send_state_event(room_id, "m.room.power_levels", "", &current_levels)
+            .await?;
+        Ok(())
     }
 
     pub async fn get_room_state_event(
@@ -619,6 +884,59 @@ impl MatrixClient {
                 None,
             )
             .await
+    }
+
+    pub async fn get_room_state_event_content(
+        &self,
+        room_id: &str,
+        event_type: &str,
+        state_key: &str,
+    ) -> anyhow::Result<Value> {
+        self.get_room_state_event(room_id, event_type, state_key)
+            .await
+    }
+
+    pub async fn get_room_state_event_body(
+        &self,
+        room_id: &str,
+        event_type: &str,
+        state_key: &str,
+    ) -> anyhow::Result<Value> {
+        if self
+            .does_server_support_version("v1.16")
+            .await
+            .unwrap_or(false)
+        {
+            let mut query = BTreeMap::new();
+            query.insert("format".to_owned(), "event".to_owned());
+            let room_id = encode_path_component(room_id);
+            let event_type = encode_path_component(event_type);
+            let state_key = encode_path_component(state_key);
+            return self
+                .do_request(
+                    Method::GET,
+                    &format!("/_matrix/client/v3/rooms/{room_id}/state/{event_type}/{state_key}"),
+                    Some(&query),
+                    None,
+                )
+                .await;
+        }
+
+        let state = self.get_room_state(room_id).await?;
+        state
+            .into_iter()
+            .find(|event| {
+                event
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .is_some_and(|kind| kind == event_type)
+                    && event
+                        .get("state_key")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        == state_key
+            })
+            .ok_or_else(|| anyhow::anyhow!("state event not found"))
     }
 
     pub async fn send_state_event(
@@ -652,6 +970,33 @@ impl MatrixClient {
 pub struct RoomDirectoryLookupResponse {
     pub room_id: String,
     pub servers: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct JoinedMemberProfile {
+    pub display_name: Option<String>,
+    pub avatar_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DownloadedContent {
+    pub data: Vec<u8>,
+    pub content_type: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PowerLevelAction {
+    Ban,
+    Invite,
+    Kick,
+    RedactEvents,
+    NotifyRoom,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PowerLevelBounds {
+    pub can_modify: bool,
+    pub maximum_possible_level: i64,
 }
 
 impl MatrixClient {
@@ -941,6 +1286,32 @@ impl MatrixClient {
         self.send_event(room_id, "m.room.message", &content).await
     }
 
+    pub async fn reply_html_text(
+        &self,
+        room_id: &str,
+        event: &Event,
+        html: &str,
+    ) -> anyhow::Result<String> {
+        let body = plain_text_from_html(html);
+        let mut content = json!({
+            "msgtype": "m.text",
+            "body": body,
+            "format": "org.matrix.custom.html",
+            "formatted_body": html,
+        });
+        let m_relates_to = json!({
+            "m.in_reply_to": {
+                "event_id": event.event_id
+            }
+        });
+        content
+            .as_object_mut()
+            .unwrap()
+            .insert("m.relates_to".to_string(), m_relates_to);
+
+        self.send_event(room_id, "m.room.message", &content).await
+    }
+
     pub async fn reply_notice(
         &self,
         room_id: &str,
@@ -950,6 +1321,32 @@ impl MatrixClient {
         let mut content = json!({
             "msgtype": "m.notice",
             "body": text,
+        });
+        let m_relates_to = json!({
+            "m.in_reply_to": {
+                "event_id": event.event_id
+            }
+        });
+        content
+            .as_object_mut()
+            .unwrap()
+            .insert("m.relates_to".to_string(), m_relates_to);
+
+        self.send_event(room_id, "m.room.message", &content).await
+    }
+
+    pub async fn reply_html_notice(
+        &self,
+        room_id: &str,
+        event: &Event,
+        html: &str,
+    ) -> anyhow::Result<String> {
+        let body = plain_text_from_html(html);
+        let mut content = json!({
+            "msgtype": "m.notice",
+            "body": body,
+            "format": "org.matrix.custom.html",
+            "formatted_body": html,
         });
         let m_relates_to = json!({
             "m.in_reply_to": {
@@ -1202,6 +1599,38 @@ impl MatrixClient {
             anyhow::bail!("Invalid room ID or alias: {}", room_id_or_alias)
         }
     }
+
+    pub async fn get_published_alias(
+        &self,
+        room_id_or_alias: &str,
+    ) -> anyhow::Result<Option<String>> {
+        let room_id = match self.resolve_room(room_id_or_alias).await {
+            Ok(room_id) => room_id,
+            Err(_) => return Ok(None),
+        };
+        let event = match self
+            .get_room_state_event_content(&room_id, "m.room.canonical_alias", "")
+            .await
+        {
+            Ok(event) => event,
+            Err(_) => return Ok(None),
+        };
+        let canonical = event
+            .get("alias")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned);
+        if canonical.is_some() {
+            return Ok(canonical);
+        }
+        Ok(event
+            .get("alt_aliases")
+            .and_then(Value::as_array)
+            .and_then(|aliases| {
+                aliases
+                    .iter()
+                    .find_map(|a| a.as_str().map(ToOwned::to_owned))
+            }))
+    }
 }
 
 impl MatrixClient {
@@ -1279,14 +1708,20 @@ impl MatrixClient {
     }
 
     pub async fn get_openid_token(&self) -> anyhow::Result<Value> {
+        let user_id = self.get_user_id().await?;
+        let user_id = encode_path_component(&user_id);
         self.http
             .send_json(
                 Method::POST,
-                "/_matrix/client/v3/user/{userId}/openid/request_token",
+                &format!("/_matrix/client/v3/user/{user_id}/openid/request_token"),
                 Some(&self.token().await),
-                None,
+                Some(&json!({})),
             )
             .await
+    }
+
+    pub async fn get_openid_connect_token(&self) -> anyhow::Result<Value> {
+        self.get_openid_token().await
     }
 }
 
@@ -1392,6 +1827,70 @@ impl MatrixClient {
             .await?;
         Ok(())
     }
+
+    pub async fn get_key_backup_version(&self) -> anyhow::Result<Option<Value>> {
+        let response = self
+            .http
+            .send_json(
+                Method::GET,
+                "/_matrix/client/v3/room_keys/version",
+                Some(&self.token().await),
+                None,
+            )
+            .await?;
+        if response
+            .get("errcode")
+            .and_then(Value::as_str)
+            .is_some_and(|code| code == "M_NOT_FOUND")
+        {
+            return Ok(None);
+        }
+        Ok(Some(response))
+    }
+
+    pub async fn sign_and_create_key_backup_version(&self, info: &Value) -> anyhow::Result<Value> {
+        self.http
+            .send_json(
+                Method::POST,
+                "/_matrix/client/v3/room_keys/version",
+                Some(&self.token().await),
+                Some(info),
+            )
+            .await
+    }
+
+    pub async fn update_key_backup_version(
+        &self,
+        version: &str,
+        info: &Value,
+    ) -> anyhow::Result<()> {
+        let version = encode_path_component(version);
+        self.http
+            .send_json(
+                Method::PUT,
+                &format!("/_matrix/client/v3/room_keys/version/{version}"),
+                Some(&self.token().await),
+                Some(info),
+            )
+            .await?;
+        Ok(())
+    }
+
+    pub async fn enable_key_backup(&self, _info: &Value) -> anyhow::Result<()> {
+        anyhow::bail!("key backup enable requires full crypto integration")
+    }
+
+    pub async fn disable_key_backup(&self) -> anyhow::Result<()> {
+        Ok(())
+    }
+
+    pub async fn export_room_keys_for_session(
+        &self,
+        _room_id: &str,
+        _session_id: &str,
+    ) -> anyhow::Result<Vec<Value>> {
+        anyhow::bail!("room key export requires full crypto integration")
+    }
 }
 
 impl MatrixClient {
@@ -1420,6 +1919,18 @@ impl MatrixClient {
             .map(|arr| arr.iter().filter_map(Value::as_str).any(|v| v == version))
             .unwrap_or(false);
         Ok(supported)
+    }
+
+    pub async fn does_server_support_any_one_version(
+        &self,
+        versions: &[&str],
+    ) -> anyhow::Result<bool> {
+        for version in versions {
+            if self.does_server_support_version(version).await? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     pub async fn does_server_support_unstable_feature(
@@ -1458,6 +1969,20 @@ impl MatrixClient {
                 Some(&self.token().await),
                 None,
             )
+            .await
+    }
+
+    pub async fn get_event_nearest_to_timestamp(
+        &self,
+        room_id: &str,
+        ts: u64,
+        dir: &str,
+    ) -> anyhow::Result<Value> {
+        let room_id = encode_path_component(room_id);
+        let endpoint =
+            format!("/_matrix/client/v1/rooms/{room_id}/timestamp_to_event?ts={ts}&dir={dir}");
+        self.http
+            .send_json(Method::GET, &endpoint, Some(&self.token().await), None)
             .await
     }
 
@@ -1517,6 +2042,34 @@ impl MatrixClient {
         std::str::FromStr::from_str(mxc)
     }
 
+    pub async fn upload_content(
+        &self,
+        bytes: Vec<u8>,
+        content_type: Option<&str>,
+        filename: Option<&str>,
+    ) -> anyhow::Result<String> {
+        let mxc = self
+            .upload_media(
+                bytes,
+                content_type.unwrap_or("application/octet-stream"),
+                filename,
+            )
+            .await?;
+        Ok(mxc.to_string())
+    }
+
+    pub async fn upload_content_from_url(&self, url: &str) -> anyhow::Result<String> {
+        let response = reqwest::Client::new().get(url).send().await?;
+        let content_type = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("application/octet-stream")
+            .to_owned();
+        let bytes = response.bytes().await?.to_vec();
+        self.upload_content(bytes, Some(&content_type), None).await
+    }
+
     pub async fn download_media(&self, mxc: &MXCUrl) -> anyhow::Result<Vec<u8>> {
         let Some(stripped) = mxc.as_str().strip_prefix("mxc://") else {
             anyhow::bail!("invalid mxc uri");
@@ -1541,6 +2094,45 @@ impl MatrixClient {
         Ok(bytes.to_vec())
     }
 
+    pub async fn download_content(
+        &self,
+        mxc_url: &str,
+        allow_remote: bool,
+    ) -> anyhow::Result<DownloadedContent> {
+        let mxc = mxc_url
+            .parse::<MXCUrl>()
+            .map_err(|_| anyhow::anyhow!("invalid mxc uri"))?;
+        let stripped = mxc
+            .as_str()
+            .strip_prefix("mxc://")
+            .ok_or_else(|| anyhow::anyhow!("invalid mxc uri"))?;
+        let (server, media_id) = stripped
+            .split_once('/')
+            .ok_or_else(|| anyhow::anyhow!("missing mxc server or media id"))?;
+
+        let endpoint = format!(
+            "/_matrix/media/v3/download/{}/{}?allow_remote={allow_remote}",
+            encode_path_component(server),
+            encode_path_component(media_id),
+        );
+        let url = self.homeserver().join(endpoint.trim_start_matches('/'))?;
+        let response = reqwest::Client::new()
+            .get(url)
+            .bearer_auth(self.token().await)
+            .send()
+            .await?;
+        let content_type = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .map(ToOwned::to_owned);
+        let bytes = response.bytes().await?;
+        Ok(DownloadedContent {
+            data: bytes.to_vec(),
+            content_type,
+        })
+    }
+
     pub fn mxc_to_http(
         &self,
         mxc: &str,
@@ -1562,6 +2154,26 @@ impl MatrixClient {
                 base, server, media_id
             ))
         }
+    }
+
+    pub fn mxc_to_http_thumbnail(
+        &self,
+        mxc: &str,
+        width: u32,
+        height: u32,
+        method: &str,
+    ) -> Option<String> {
+        let stripped = mxc.strip_prefix("mxc://")?;
+        let (server, media_id) = stripped.split_once('/')?;
+        let method = match method {
+            "crop" | "scale" => method,
+            _ => "scale",
+        };
+        let base = self.homeserver().as_str().trim_end_matches('/');
+        Some(format!(
+            "{}/_matrix/media/v3/thumbnail/{}/{}?width={}&height={}&method={}",
+            base, server, media_id, width, height, method
+        ))
     }
 }
 
@@ -1958,6 +2570,30 @@ impl DMs {
         }
         Ok(())
     }
+}
+
+fn membership_to_query_value(membership: Membership) -> &'static str {
+    match membership {
+        Membership::Invite => "invite",
+        Membership::Join => "join",
+        Membership::Knock => "knock",
+        Membership::Leave => "leave",
+        Membership::Ban => "ban",
+    }
+}
+
+fn plain_text_from_html(html: &str) -> String {
+    let mut output = String::with_capacity(html.len());
+    let mut in_tag = false;
+    for ch in html.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            _ if !in_tag => output.push(ch),
+            _ => {}
+        }
+    }
+    output
 }
 
 pub fn encode_path_component(value: &str) -> String {

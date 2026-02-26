@@ -1,12 +1,9 @@
 use matrix_bot_sdk::{
-    admin::{
-        AdminApis, SynapseAdminApis, SynapseRegistrationTokenOptions,
-        SynapseRegistrationTokenUpdateOptions, SynapseUserProperties,
-    },
+    admin::{AdminApis, SynapseAdminApis, SynapseRoomProperty, SynapseUserProperties},
     client::{MatrixAuth, MatrixClient}, /* We need MatrixAuth since the client is configured
                                         * with it */
 };
-use mockito::Server;
+use mockito::{Matcher, Server};
 use serde_json::json;
 
 async fn setup_admin_client(server_url: reqwest::Url) -> AdminApis {
@@ -173,9 +170,7 @@ async fn upsert_user() {
         )
         .with_status(200)
         .with_header("content-type", "application/json")
-        .match_body(mockito::Matcher::Json(
-            serde_json::to_value(&request_props).unwrap(),
-        ))
+        .match_body(Matcher::Json(serde_json::to_value(&request_props).unwrap()))
         .with_body(expected_response.to_string())
         .create_async()
         .await;
@@ -245,7 +240,7 @@ async fn delete_room() {
         )
         .with_status(200)
         .with_header("content-type", "application/json")
-        .match_body(mockito::Matcher::Json(expected_body))
+        .match_body(Matcher::Json(expected_body))
         .with_body(json!({ "delete_id": "delete_id_123" }).to_string())
         .create_async()
         .await;
@@ -304,6 +299,127 @@ async fn get_event_nearest_to_timestamp() {
         result.get("origin_server_ts").unwrap().as_u64().unwrap(),
         4567
     );
+
+    mock.assert_async().await;
+}
+
+#[tokio::test]
+async fn list_users() {
+    let mut server = Server::new_async().await;
+    let url = reqwest::Url::parse(&server.url()).unwrap();
+    let client = setup_synapse_client(url).await;
+
+    let mock = server
+        .mock(
+            "GET",
+            "/_synapse/admin/v2/users?guests=true&deactivated=false&from=abc&limit=20&name=alice",
+        )
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body(
+            json!({
+                "users": [{
+                    "name": "@alice:example.org"
+                }],
+                "next_token": "next",
+                "total": 1
+            })
+            .to_string(),
+        )
+        .create_async()
+        .await;
+
+    let response = client
+        .list_users(Some("abc"), Some(20), Some("alice"), true, false)
+        .await
+        .expect("Failed to list users");
+    assert_eq!(response.users.len(), 1);
+    assert_eq!(response.users[0].name, "@alice:example.org");
+
+    mock.assert_async().await;
+}
+
+#[tokio::test]
+async fn list_rooms() {
+    let mut server = Server::new_async().await;
+    let url = reqwest::Url::parse(&server.url()).unwrap();
+    let client = setup_synapse_client(url).await;
+
+    let mock = server
+        .mock("GET", "/_synapse/admin/v1/rooms")
+        .match_query(Matcher::AllOf(vec![
+            Matcher::UrlEncoded("from".to_owned(), "1".to_owned()),
+            Matcher::UrlEncoded("limit".to_owned(), "10".to_owned()),
+            Matcher::UrlEncoded("search_term".to_owned(), "bridge".to_owned()),
+            Matcher::UrlEncoded("order_by".to_owned(), "joined_members".to_owned()),
+            Matcher::UrlEncoded("dir".to_owned(), "b".to_owned()),
+        ]))
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body(
+            json!({
+                "rooms": [{
+                    "room_id": "!room:example.org"
+                }],
+                "total_rooms": 1,
+                "next_batch": "2"
+            })
+            .to_string(),
+        )
+        .create_async()
+        .await;
+
+    let response = client
+        .list_rooms(
+            Some("bridge"),
+            Some("1"),
+            Some(10),
+            Some(SynapseRoomProperty::JoinedMembers),
+            true,
+        )
+        .await
+        .expect("Failed to list rooms");
+    assert_eq!(response.rooms.len(), 1);
+    assert_eq!(response.rooms[0].room_id, "!room:example.org");
+
+    mock.assert_async().await;
+}
+
+#[tokio::test]
+async fn get_delete_room_state() {
+    let mut server = Server::new_async().await;
+    let url = reqwest::Url::parse(&server.url()).unwrap();
+    let client = setup_synapse_client(url).await;
+
+    let room_id = "!room:example.org";
+    let encoded =
+        percent_encoding::utf8_percent_encode(room_id, percent_encoding::NON_ALPHANUMERIC)
+            .to_string();
+
+    let mock = server
+        .mock(
+            "GET",
+            format!("/_synapse/admin/v2/rooms/{}/delete_status", encoded).as_str(),
+        )
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body(
+            json!({
+                "results": [{
+                    "delete_id": "del_1"
+                }]
+            })
+            .to_string(),
+        )
+        .create_async()
+        .await;
+
+    let response = client
+        .get_delete_room_state(room_id)
+        .await
+        .expect("Failed to get room deletion state");
+    assert_eq!(response.len(), 1);
+    assert_eq!(response[0]["delete_id"], "del_1");
 
     mock.assert_async().await;
 }

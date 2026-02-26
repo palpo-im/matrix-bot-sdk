@@ -5,6 +5,7 @@ use std::str::FromStr;
 use serde::{Deserialize, Serialize};
 
 pub mod events;
+pub mod unstable;
 
 /// Power level required to be considered a room admin.
 pub const ROOM_ADMIN_PL: i64 = 100;

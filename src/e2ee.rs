@@ -291,6 +291,46 @@ impl UnstableApis {
         Self { client }
     }
 
+    pub async fn get_room_aliases(&self, room_id: &str) -> anyhow::Result<Vec<String>> {
+        let encoded = crate::client::encode_path_component(room_id);
+        let response = self
+            .client
+            .raw_json(
+                reqwest::Method::GET,
+                &format!("/_matrix/client/unstable/org.matrix.msc2432/rooms/{encoded}/aliases"),
+                None,
+            )
+            .await?;
+        Ok(response
+            .get("aliases")
+            .and_then(Value::as_array)
+            .map(|aliases| {
+                aliases
+                    .iter()
+                    .filter_map(|v| v.as_str().map(ToOwned::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default())
+    }
+
+    pub async fn add_reaction_to_event(
+        &self,
+        room_id: &str,
+        event_id: &str,
+        emoji: &str,
+    ) -> anyhow::Result<String> {
+        let content = serde_json::json!({
+            "m.relates_to": {
+                "event_id": event_id,
+                "key": emoji,
+                "rel_type": "m.annotation",
+            },
+        });
+        self.client
+            .send_raw_event(room_id, "m.reaction", &content, None)
+            .await
+    }
+
     pub async fn get_room_hierarchy(&self, room_id: &str) -> anyhow::Result<Value> {
         let encoded = crate::client::encode_path_component(room_id);
         self.client
@@ -332,6 +372,32 @@ impl UnstableApis {
             .await
     }
 
+    pub async fn get_relations_for_event(
+        &self,
+        room_id: &str,
+        event_id: &str,
+        relation_type: Option<&str>,
+        event_type: Option<&str>,
+    ) -> anyhow::Result<Value> {
+        let room_enc = crate::client::encode_path_component(room_id);
+        let event_enc = crate::client::encode_path_component(event_id);
+
+        let mut endpoint =
+            format!("/_matrix/client/unstable/rooms/{room_enc}/relations/{event_enc}");
+        if let Some(rel_type) = relation_type {
+            endpoint.push('/');
+            endpoint.push_str(&crate::client::encode_path_component(rel_type));
+        }
+        if let Some(kind) = event_type {
+            endpoint.push('/');
+            endpoint.push_str(&crate::client::encode_path_component(kind));
+        }
+
+        self.client
+            .raw_json(reqwest::Method::GET, &endpoint, None)
+            .await
+    }
+
     pub async fn get_related_events(&self, room_id: &str, event_id: &str) -> anyhow::Result<Value> {
         let room_enc = crate::client::encode_path_component(room_id);
         let event_enc = crate::client::encode_path_component(event_id);
@@ -358,6 +424,33 @@ impl UnstableApis {
         self.client
             .raw_json(reqwest::Method::GET, &endpoint, None)
             .await
+    }
+
+    pub async fn get_media_info(
+        &self,
+        mxc_url: &str,
+    ) -> anyhow::Result<crate::models::unstable::MSC2380MediaInfo> {
+        let stripped = mxc_url
+            .strip_prefix("mxc://")
+            .or_else(|| mxc_url.strip_prefix("MXC://"))
+            .ok_or_else(|| anyhow::anyhow!("'mxc_url' does not begin with mxc://"))?;
+        let (domain, media_id) = stripped
+            .split_once('/')
+            .ok_or_else(|| anyhow::anyhow!("missing domain or media ID"))?;
+        if domain.is_empty() || media_id.is_empty() {
+            anyhow::bail!("missing domain or media ID");
+        }
+
+        let endpoint = format!(
+            "/_matrix/media/unstable/info/{}/{}",
+            crate::client::encode_path_component(domain),
+            crate::client::encode_path_component(media_id)
+        );
+        let response = self
+            .client
+            .raw_json(reqwest::Method::GET, &endpoint, None)
+            .await?;
+        Ok(serde_json::from_value(response)?)
     }
 
     pub async fn get_media_config(&self) -> anyhow::Result<Value> {

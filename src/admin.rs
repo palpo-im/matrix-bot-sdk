@@ -74,7 +74,11 @@ pub struct UserInfo {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RoomListResponse {
     pub rooms: Vec<RoomInfo>,
+    #[serde(default)]
+    pub offset: Option<String>,
     pub next_batch: Option<String>,
+    #[serde(default)]
+    pub prev_batch: Option<String>,
     pub total_rooms: Option<u64>,
 }
 
@@ -94,6 +98,24 @@ pub struct RoomInfo {
     pub guest_access: Option<String>,
     pub history_visibility: Option<String>,
     pub state_events: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SynapseRoomProperty {
+    Name,
+    CanonicalAlias,
+    JoinedMembers,
+    JoinedLocalMembers,
+    Version,
+    Creator,
+    Encryption,
+    Federatable,
+    Public,
+    JoinRules,
+    GuestAccess,
+    HistoryVisibility,
+    StateEvents,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -200,6 +222,38 @@ impl SynapseAdminApis {
         serde_json::from_value(response).map_err(Into::into)
     }
 
+    pub async fn list_users(
+        &self,
+        from: Option<&str>,
+        limit: Option<u64>,
+        name: Option<&str>,
+        guests: bool,
+        deactivated: bool,
+    ) -> anyhow::Result<UserListResponse> {
+        let mut params = vec![
+            format!("guests={guests}"),
+            format!("deactivated={deactivated}"),
+        ];
+        if let Some(v) = from {
+            params.push(format!(
+                "from={}",
+                percent_encoding::utf8_percent_encode(v, percent_encoding::NON_ALPHANUMERIC)
+            ));
+        }
+        if let Some(v) = limit {
+            params.push(format!("limit={v}"));
+        }
+        if let Some(v) = name {
+            params.push(format!(
+                "name={}",
+                percent_encoding::utf8_percent_encode(v, percent_encoding::NON_ALPHANUMERIC)
+            ));
+        }
+        let endpoint = format!("/_synapse/admin/v2/users?{}", params.join("&"));
+        let response = self.client.raw_json(Method::GET, &endpoint, None).await?;
+        serde_json::from_value(response).map_err(Into::into)
+    }
+
     pub async fn is_admin(&self, user_id: &str) -> anyhow::Result<bool> {
         let encoded = encode_path(user_id);
         let endpoint = format!("/_synapse/admin/v1/users/{encoded}/admin");
@@ -229,6 +283,47 @@ impl SynapseAdminApis {
         let encoded = encode_path(room_id);
         let endpoint = format!("/_synapse/admin/v1/rooms/{encoded}/members");
         self.client.raw_json(Method::GET, &endpoint, None).await
+    }
+
+    pub async fn list_rooms(
+        &self,
+        search_term: Option<&str>,
+        from: Option<&str>,
+        limit: Option<u64>,
+        order_by: Option<SynapseRoomProperty>,
+        reverse_order: bool,
+    ) -> anyhow::Result<RoomListResponse> {
+        let mut params = Vec::new();
+        if let Some(v) = from {
+            params.push(format!(
+                "from={}",
+                percent_encoding::utf8_percent_encode(v, percent_encoding::NON_ALPHANUMERIC)
+            ));
+        }
+        if let Some(v) = limit {
+            params.push(format!("limit={v}"));
+        }
+        if let Some(v) = search_term {
+            params.push(format!(
+                "search_term={}",
+                percent_encoding::utf8_percent_encode(v, percent_encoding::NON_ALPHANUMERIC)
+            ));
+        }
+        if let Some(v) = order_by {
+            let field = serde_json::to_value(v)?
+                .as_str()
+                .ok_or_else(|| anyhow::anyhow!("invalid order_by field"))?
+                .to_owned();
+            params.push(format!(
+                "order_by={}",
+                percent_encoding::utf8_percent_encode(&field, percent_encoding::NON_ALPHANUMERIC)
+            ));
+        }
+        params.push(format!("dir={}", if reverse_order { "b" } else { "f" }));
+
+        let endpoint = format!("/_synapse/admin/v1/rooms?{}", params.join("&"));
+        let response = self.client.raw_json(Method::GET, &endpoint, None).await?;
+        serde_json::from_value(response).map_err(Into::into)
     }
 
     pub async fn get_room_state(&self, room_id: &str) -> anyhow::Result<Value> {
@@ -298,6 +393,17 @@ impl SynapseAdminApis {
         let encoded = encode_path(delete_id);
         let endpoint = format!("/_synapse/admin/v2/rooms/delete/{encoded}/status");
         self.client.raw_json(Method::GET, &endpoint, None).await
+    }
+
+    pub async fn get_delete_room_state(&self, room_id: &str) -> anyhow::Result<Vec<Value>> {
+        let encoded = encode_path(room_id);
+        let endpoint = format!("/_synapse/admin/v2/rooms/{encoded}/delete_status");
+        let response = self.client.raw_json(Method::GET, &endpoint, None).await?;
+        Ok(response
+            .get("results")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default())
     }
 
     pub async fn get_user_media(
