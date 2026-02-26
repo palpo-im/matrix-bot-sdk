@@ -1137,14 +1137,23 @@ impl UnstableIntentApis {
     }
 }
 
-#[derive(Default, Clone)]
+pub const REMOTE_USER_INFO_ACCOUNT_DATA_EVENT_TYPE: &str = "io.t2bot.sdk.bot.remote_user_info";
+pub const REMOTE_ROOM_INFO_ACCOUNT_DATA_EVENT_TYPE: &str = "io.t2bot.sdk.bot.remote_room_info";
+pub const REMOTE_USER_MAP_ACCOUNT_DATA_EVENT_TYPE_PREFIX: &str = "io.t2bot.sdk.bot.remote_user_map";
+pub const REMOTE_ROOM_MAP_ACCOUNT_DATA_EVENT_TYPE_PREFIX: &str = "io.t2bot.sdk.bot.remote_room_map";
+
+#[derive(Clone)]
 pub struct MatrixBridge {
+    bot_intent: Intent,
     namespace_to_user: Arc<RwLock<HashMap<String, String>>>,
 }
 
 impl MatrixBridge {
-    pub fn new() -> Self {
-        Self::default()
+    pub fn new(bot_intent: Intent) -> Self {
+        Self {
+            bot_intent,
+            namespace_to_user: Arc::new(RwLock::new(HashMap::new())),
+        }
     }
 
     pub async fn map_virtual_user(
@@ -1162,11 +1171,172 @@ impl MatrixBridge {
     pub async fn resolve_virtual_user(&self, namespace: &str) -> Option<String> {
         self.namespace_to_user.read().await.get(namespace).cloned()
     }
+
+    /// Gets information about a remote user.
+    pub async fn get_remote_user_info<T: serde::de::DeserializeOwned>(
+        &self,
+        user_intent: &Intent,
+    ) -> anyhow::Result<T> {
+        user_intent.ensure_registered().await?;
+        let value = self
+            .bot_intent
+            .underlying_client()
+            .get_account_data(REMOTE_USER_INFO_ACCOUNT_DATA_EVENT_TYPE)
+            .await?;
+        serde_json::from_value(value).context("Failed to parse remote user info")
+    }
+
+    /// Sets information about a remote user. Calling this function will map the
+    /// provided remote user ID to the intent's owner.
+    pub async fn set_remote_user_info<T: serde::Serialize>(
+        &self,
+        user_intent: &Intent,
+        remote_info: &T,
+    ) -> anyhow::Result<()> {
+        user_intent.ensure_registered().await?;
+        let value = serde_json::to_value(remote_info)?;
+        let id = value
+            .get("id")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| anyhow::anyhow!("remote_info must have an 'id' field"))?;
+        self.bot_intent
+            .underlying_client()
+            .set_account_data(REMOTE_USER_INFO_ACCOUNT_DATA_EVENT_TYPE, &value)
+            .await?;
+        self.update_remote_user_mapping(user_intent.user_id(), id).await
+    }
+
+    /// Gets information about a remote room.
+    pub async fn get_remote_room_info<T: serde::de::DeserializeOwned>(
+        &self,
+        matrix_room_id: &str,
+    ) -> anyhow::Result<T> {
+        self.bot_intent.ensure_registered().await?;
+        let value = self
+            .bot_intent
+            .underlying_client()
+            .get_room_account_data(matrix_room_id, REMOTE_ROOM_INFO_ACCOUNT_DATA_EVENT_TYPE)
+            .await?;
+        serde_json::from_value(value).context("Failed to parse remote room info")
+    }
+
+    /// Sets information about a remote room. Calling this function will map the
+    /// provided remote room ID to the matrix room ID.
+    pub async fn set_remote_room_info<T: serde::Serialize>(
+        &self,
+        matrix_room_id: &str,
+        remote_info: &T,
+    ) -> anyhow::Result<()> {
+        self.bot_intent.ensure_registered().await?;
+        let value = serde_json::to_value(remote_info)?;
+        let id = value
+            .get("id")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| anyhow::anyhow!("remote_info must have an 'id' field"))?;
+        self.bot_intent
+            .underlying_client()
+            .set_room_account_data(
+                matrix_room_id,
+                REMOTE_ROOM_INFO_ACCOUNT_DATA_EVENT_TYPE,
+                &value,
+            )
+            .await?;
+        self.update_remote_room_mapping(matrix_room_id, id).await
+    }
+
+    /// Gets the Matrix room ID for the provided remote room ID.
+    pub async fn get_matrix_room_id_for_remote(&self, remote_room_id: &str) -> anyhow::Result<String> {
+        self.bot_intent.ensure_registered().await?;
+        let event_type = format!("{REMOTE_ROOM_MAP_ACCOUNT_DATA_EVENT_TYPE_PREFIX}.{remote_room_id}");
+        let value = self
+            .bot_intent
+            .underlying_client()
+            .get_account_data(&event_type)
+            .await?;
+        value
+            .get("id")
+            .and_then(|v| v.as_str())
+            .map(ToOwned::to_owned)
+            .ok_or_else(|| anyhow::anyhow!("Missing 'id' in remote room mapping"))
+    }
+
+    /// Gets a Matrix user intent for the provided remote user ID.
+    pub async fn get_intent_for_remote(&self, remote_user_id: &str) -> anyhow::Result<Intent> {
+        self.bot_intent.ensure_registered().await?;
+        let event_type = format!("{REMOTE_USER_MAP_ACCOUNT_DATA_EVENT_TYPE_PREFIX}.{remote_user_id}");
+        let value = self
+            .bot_intent
+            .underlying_client()
+            .get_account_data(&event_type)
+            .await?;
+        let user_id = value
+            .get("id")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| anyhow::anyhow!("Missing 'id' in remote user mapping"))?;
+        // Return a new Intent with the same client as bot_intent
+        Ok(Intent::new(
+            user_id,
+            self.bot_intent.underlying_client().clone(),
+        ))
+    }
+
+    async fn update_remote_user_mapping(
+        &self,
+        matrix_user_id: &str,
+        remote_user_id: &str,
+    ) -> anyhow::Result<()> {
+        let event_type = format!("{REMOTE_USER_MAP_ACCOUNT_DATA_EVENT_TYPE_PREFIX}.{remote_user_id}");
+        self.bot_intent
+            .underlying_client()
+            .set_account_data(&event_type, &json!({ "id": matrix_user_id }))
+            .await
+    }
+
+    async fn update_remote_room_mapping(
+        &self,
+        matrix_room_id: &str,
+        remote_room_id: &str,
+    ) -> anyhow::Result<()> {
+        let event_type = format!("{REMOTE_ROOM_MAP_ACCOUNT_DATA_EVENT_TYPE_PREFIX}.{remote_room_id}");
+        self.bot_intent
+            .underlying_client()
+            .set_account_data(&event_type, &json!({ "id": matrix_room_id }))
+            .await
+    }
 }
 
 #[async_trait]
 pub trait UnstableAppserviceApis: Send + Sync {
     async fn unstable_ping(&self) -> anyhow::Result<Value>;
+
+    /// Send several historical events into a room (MSC2716).
+    async fn send_historical_event_batch(
+        &self,
+        room_id: &str,
+        prev_event_id: &str,
+        events: Vec<Value>,
+        state_events_at_start: Vec<Value>,
+        chunk_id: Option<String>,
+    ) -> anyhow::Result<crate::models::MSC2716BatchSendResponse>;
+
+    /// Sends an event to the given room with a given timestamp.
+    async fn send_event_with_timestamp(
+        &self,
+        room_id: &str,
+        event_type: &str,
+        content: &Value,
+        ts: u64,
+    ) -> anyhow::Result<String>;
+
+    /// Sends a state event to the given room with a given timestamp.
+    async fn send_state_event_with_timestamp(
+        &self,
+        room_id: &str,
+        event_type: &str,
+        state_key: &str,
+        content: &Value,
+        ts: u64,
+    ) -> anyhow::Result<String>;
 }
 
 #[async_trait]
@@ -1175,5 +1345,91 @@ impl UnstableAppserviceApis for Appservice {
         self.client
             .raw_json(Method::GET, "/_matrix/app/unstable/ping", None)
             .await
+    }
+
+    async fn send_historical_event_batch(
+        &self,
+        room_id: &str,
+        prev_event_id: &str,
+        events: Vec<Value>,
+        state_events_at_start: Vec<Value>,
+        chunk_id: Option<String>,
+    ) -> anyhow::Result<crate::models::MSC2716BatchSendResponse> {
+        let room_id = utf8_percent_encode(room_id, NON_ALPHANUMERIC).to_string();
+        let body = json!({
+            "prev_event": prev_event_id,
+            "chunk_id": chunk_id,
+            "events": events,
+            "state_events_at_start": state_events_at_start,
+        });
+        let response = self
+            .client
+            .raw_json(
+                Method::POST,
+                &format!(
+                    "/_matrix/client/unstable/org.matrix.msc2716/rooms/{room_id}/batch_send"
+                ),
+                Some(body),
+            )
+            .await?;
+        serde_json::from_value(response).context("Failed to parse batch send response")
+    }
+
+    async fn send_event_with_timestamp(
+        &self,
+        room_id: &str,
+        event_type: &str,
+        content: &Value,
+        ts: u64,
+    ) -> anyhow::Result<String> {
+        let room_id = utf8_percent_encode(room_id, NON_ALPHANUMERIC).to_string();
+        let event_type = utf8_percent_encode(event_type, NON_ALPHANUMERIC).to_string();
+        let txn_id = format!("{}__inc_appts{}", chrono::Utc::now().timestamp_millis(), Uuid::new_v4());
+        let txn_id = utf8_percent_encode(&txn_id, NON_ALPHANUMERIC).to_string();
+        let response = self
+            .client
+            .raw_json(
+                Method::PUT,
+                &format!(
+                    "/_matrix/client/v3/rooms/{room_id}/send/{event_type}/{txn_id}?ts={}",
+                    ts
+                ),
+                Some(content.clone()),
+            )
+            .await?;
+        response
+            .get("event_id")
+            .and_then(|v| v.as_str())
+            .map(ToOwned::to_owned)
+            .ok_or_else(|| anyhow::anyhow!("Missing event_id in response"))
+    }
+
+    async fn send_state_event_with_timestamp(
+        &self,
+        room_id: &str,
+        event_type: &str,
+        state_key: &str,
+        content: &Value,
+        ts: u64,
+    ) -> anyhow::Result<String> {
+        let room_id = utf8_percent_encode(room_id, NON_ALPHANUMERIC).to_string();
+        let event_type = utf8_percent_encode(event_type, NON_ALPHANUMERIC).to_string();
+        let state_key = utf8_percent_encode(state_key, NON_ALPHANUMERIC).to_string();
+        let response = self
+            .client
+            .raw_json(
+                Method::PUT,
+                &format!(
+                    "/_matrix/client/v3/rooms/{room_id}/state/{event_type}/{state_key}?ts={}",
+                    ts
+                ),
+                Some(content.clone()),
+            )
+            .await?;
+        response
+            .get("event_id")
+            .and_then(|v| v.as_str())
+            .map(ToOwned::to_owned)
+            .ok_or_else(|| anyhow::anyhow!("Missing event_id in response"))
     }
 }

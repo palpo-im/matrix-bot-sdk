@@ -333,6 +333,15 @@ pub struct MSC2176 {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct MSC2716BatchSendResponse {
+    #[serde(default)]
+    pub event_ids: Vec<String>,
+    #[serde(default)]
+    pub next_batch_id: String,
+    pub state_events: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 pub struct Policies {
     #[serde(default)]
     pub user_rules: Vec<String>,

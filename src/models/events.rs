@@ -93,6 +93,100 @@ pub struct MessageEvent {
     pub formatted_body: Option<String>,
     #[serde(default)]
     pub format: Option<String>,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub info: Option<serde_json::Value>,
+    #[serde(default)]
+    pub file: Option<EncryptedFile>,
+}
+
+/// File information for media messages.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct FileInfo {
+    #[serde(default)]
+    pub mimetype: Option<String>,
+    #[serde(default)]
+    pub size: Option<u64>,
+}
+
+/// Thumbnail information for media messages.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct ThumbnailInfo {
+    #[serde(flatten)]
+    #[serde(default)]
+    pub info: FileInfo,
+    #[serde(default)]
+    pub width: Option<u64>,
+    #[serde(default)]
+    pub height: Option<u64>,
+    #[serde(default)]
+    pub orientation: Option<u64>,
+}
+
+/// Image information for media messages.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct ImageInfo {
+    #[serde(flatten)]
+    #[serde(default)]
+    pub info: FileInfo,
+    #[serde(default)]
+    pub width: Option<u64>,
+    #[serde(default)]
+    pub height: Option<u64>,
+    #[serde(default)]
+    pub orientation: Option<u64>,
+}
+
+/// Video information for media messages.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct VideoInfo {
+    #[serde(flatten)]
+    #[serde(default)]
+    pub info: ImageInfo,
+    #[serde(default)]
+    pub duration: Option<u64>,
+}
+
+/// Audio information for media messages.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct AudioInfo {
+    #[serde(flatten)]
+    #[serde(default)]
+    pub info: FileInfo,
+    #[serde(default)]
+    pub duration: Option<u64>,
+}
+
+/// Location information for location messages.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct LocationInfo {
+    #[serde(default)]
+    pub uri: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+}
+
+/// Encrypted file information.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct EncryptedFile {
+    pub url: String,
+    pub key: JsonWebKey,
+    pub iv: String,
+    #[serde(default)]
+    pub hashes: std::collections::HashMap<String, String>,
+    pub version: String,
+}
+
+/// JSON Web Key for encrypted files.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct JsonWebKey {
+    pub kty: String,
+    #[serde(default)]
+    pub alg: Option<String>,
+    pub k: String,
+    #[serde(default)]
+    pub ext: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]

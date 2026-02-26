@@ -67,5 +67,5 @@ async fn sync_once_parses_timeline_events() {
 
     let events = client.sync_once(None).await.expect("sync succeeds");
     assert_eq!(events.len(), 1);
-    assert_eq!(events[0].kind, EventKind::RoomMessage);
+    assert_eq!(events[0].event.kind, EventKind::RoomMessage);
 }

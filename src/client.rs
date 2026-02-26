@@ -1257,6 +1257,27 @@ impl MatrixClient {
         Ok(())
     }
 
+    pub async fn get_room_account_data(
+        &self,
+        room_id: &str,
+        event_type: &str,
+    ) -> anyhow::Result<Value> {
+        let user_id = self.get_user_id().await?;
+        let user_id = encode_path_component(&user_id);
+        let room_id = encode_path_component(room_id);
+        let event_type = encode_path_component(event_type);
+        self.http
+            .send_json(
+                Method::GET,
+                &format!(
+                    "/_matrix/client/v3/user/{user_id}/rooms/{room_id}/account_data/{event_type}"
+                ),
+                Some(&self.token().await),
+                None,
+            )
+            .await
+    }
+
     pub async fn get_openid_token(&self) -> anyhow::Result<Value> {
         self.http
             .send_json(
