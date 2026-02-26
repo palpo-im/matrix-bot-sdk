@@ -19,19 +19,19 @@ pub struct RichReplyInfo {
 
 #[derive(Default)]
 pub struct RichRepliesPreprocessor {
-    fetch_real_event: bool,
+    _fetch_real_event: bool,
 }
 
 impl RichRepliesPreprocessor {
     pub fn new() -> Self {
         Self {
-            fetch_real_event: false,
+            _fetch_real_event: false,
         }
     }
 
     pub fn with_fetch_real_event(fetch: bool) -> Self {
         Self {
-            fetch_real_event: fetch,
+            _fetch_real_event: fetch,
         }
     }
 
@@ -128,8 +128,8 @@ impl RichRepliesPreprocessor {
 
         for line in lines {
             if in_fallback {
-                if line.starts_with("> ") {
-                    fallback_lines.push(line[2..].to_owned());
+                if let Some(stripped) = line.strip_prefix("> ") {
+                    fallback_lines.push(stripped.to_owned());
                 } else if line.is_empty() {
                     in_fallback = false;
                 } else {

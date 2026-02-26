@@ -9,7 +9,7 @@ fn appservice_join_room_strategy_can_be_created() {
 
 #[test]
 fn appservice_join_room_strategy_default() {
-    let _strategy = AppserviceJoinRoomStrategy::default();
+    let _strategy = AppserviceJoinRoomStrategy;
 }
 
 #[test]

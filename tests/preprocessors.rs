@@ -72,7 +72,7 @@ async fn rich_replies_preprocessor_parses_multiline_event() {
 
     let original_event_id = "$original:example.org";
     let original_user_id = "@alice:example.org";
-    let original_plain_text = "Hello world\nTesting line 2";
+    let _original_plain_text = "Hello world\nTesting line 2";
     let original_html = "<b>Hello world</b><br /><p>Testing line 2</p>";
     let original_room_id = "!somewhere:example.org";
     let reply_plain_text = "This is the reply\nWith two lines";

@@ -6,32 +6,31 @@ use matrix_bot_sdk::mixins::{
 
 #[test]
 fn default_autojoin_rooms_mixin_can_be_created() {
-    let _mixin = DefaultAutojoinRoomsMixin::default();
+    let _mixin = DefaultAutojoinRoomsMixin;
 }
 
 #[test]
 fn default_autojoin_upgraded_rooms_mixin_can_be_created() {
-    let _mixin = DefaultAutojoinUpgradedRoomsMixin::default();
+    let _mixin = DefaultAutojoinUpgradedRoomsMixin;
 }
 
 #[test]
 fn default_autojoin_upgraded_rooms_mixin_implements_trait() {
     // Verify the struct can be used as trait object
-    let mixin: Box<dyn AutojoinUpgradedRoomsMixin> =
-        Box::new(DefaultAutojoinUpgradedRoomsMixin::default());
+    let mixin: Box<dyn AutojoinUpgradedRoomsMixin> = Box::new(DefaultAutojoinUpgradedRoomsMixin);
     // The trait object compiles, which confirms the implementation
     let _ = mixin;
 }
 
 #[test]
 fn default_autojoin_rooms_mixin_is_debug() {
-    let mixin = DefaultAutojoinRoomsMixin::default();
+    let mixin = DefaultAutojoinRoomsMixin;
     let _ = format!("{:?}", mixin);
 }
 
 #[test]
 fn default_autojoin_upgraded_rooms_mixin_is_debug() {
-    let mixin = DefaultAutojoinUpgradedRoomsMixin::default();
+    let mixin = DefaultAutojoinUpgradedRoomsMixin;
     let _ = format!("{:?}", mixin);
 }
 

@@ -181,12 +181,6 @@ impl MatrixClient {
     async fn token(&self) -> String {
         self.auth.read().await.access_token.clone()
     }
-
-    fn user_id_header(&self) -> Option<(String, String)> {
-        // This would need async access, so we return None here
-        // The actual implementation would need to be handled differently
-        None
-    }
 }
 
 impl MatrixClient {
