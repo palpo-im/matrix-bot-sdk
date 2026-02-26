@@ -4,7 +4,7 @@ use matrix_bot_sdk::{
         SynapseRegistrationTokenUpdateOptions, SynapseUserProperties,
     },
     client::{MatrixAuth, MatrixClient}, /* We need MatrixAuth since the client is configured
-                                         * with it */
+                                        * with it */
 };
 use mockito::Server;
 use serde_json::json;
