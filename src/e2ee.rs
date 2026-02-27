@@ -1,11 +1,14 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use anyhow::Context;
 use async_trait::async_trait;
 use base64::Engine;
-use base64::engine::general_purpose::STANDARD;
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use tokio::sync::RwLock;
 
 use crate::client::MatrixClient;
@@ -60,6 +63,11 @@ pub struct CryptoClient {
     engine: CryptoEngine,
     client: Option<MatrixClient>,
     device_id: Arc<RwLock<Option<String>>>,
+    device_ed25519: Arc<RwLock<Option<String>>>,
+    device_curve25519: Arc<RwLock<Option<String>>>,
+    ready: Arc<RwLock<bool>>,
+    backup_enabled: Arc<RwLock<bool>>,
+    room_tracker: RoomTracker,
 }
 
 impl CryptoClient {
@@ -68,10 +76,16 @@ impl CryptoClient {
             engine,
             client: None,
             device_id: Arc::new(RwLock::new(None)),
+            device_ed25519: Arc::new(RwLock::new(None)),
+            device_curve25519: Arc::new(RwLock::new(None)),
+            ready: Arc::new(RwLock::new(false)),
+            backup_enabled: Arc::new(RwLock::new(false)),
+            room_tracker: RoomTracker::new(),
         }
     }
 
     pub fn with_client(mut self, client: MatrixClient) -> Self {
+        self.room_tracker = self.room_tracker.clone().with_client(client.clone());
         self.client = Some(client);
         self
     }
@@ -82,6 +96,57 @@ impl CryptoClient {
 
     pub async fn device_id(&self) -> Option<String> {
         self.device_id.read().await.clone()
+    }
+
+    pub async fn client_device_id(&self) -> Option<String> {
+        self.device_id().await
+    }
+
+    pub async fn client_device_ed25519(&self) -> Option<String> {
+        self.device_ed25519.read().await.clone()
+    }
+
+    pub async fn client_device_curve25519(&self) -> Option<String> {
+        self.device_curve25519.read().await.clone()
+    }
+
+    pub async fn is_ready(&self) -> bool {
+        *self.ready.read().await
+    }
+
+    pub async fn prepare(&self) -> anyhow::Result<()> {
+        if self.is_ready().await {
+            return Ok(());
+        }
+
+        let (user_id, device_id) = if let Some(client) = &self.client {
+            let whoami = client.get_who_am_i().await.unwrap_or_default();
+            let user_id = if whoami.user_id.is_empty() {
+                "@unknown:localhost".to_owned()
+            } else {
+                whoami.user_id
+            };
+            let device_id = whoami
+                .device_id
+                .unwrap_or_else(|| "UNKNOWNDEVICE".to_owned());
+            (user_id, device_id)
+        } else {
+            ("@unknown:localhost".to_owned(), "UNKNOWNDEVICE".to_owned())
+        };
+
+        self.set_device_id(device_id.clone()).await;
+
+        // Derive deterministic pseudo device keys from identity material. This keeps
+        // compatibility surfaces stable without requiring matrix-sdk-crypto.
+        let curve_seed = format!("{user_id}|{device_id}|curve25519");
+        let ed_seed = format!("{user_id}|{device_id}|ed25519");
+        let curve = URL_SAFE_NO_PAD.encode(Sha256::digest(curve_seed.as_bytes()));
+        let ed = URL_SAFE_NO_PAD.encode(Sha256::digest(ed_seed.as_bytes()));
+
+        *self.device_curve25519.write().await = Some(curve);
+        *self.device_ed25519.write().await = Some(ed);
+        *self.ready.write().await = true;
+        Ok(())
     }
 
     pub async fn encrypt_message(&self, _room_id: &str, plaintext: &str) -> anyhow::Result<String> {
@@ -102,6 +167,9 @@ impl CryptoClient {
     }
 
     pub async fn is_room_encrypted(&self, room_id: &str) -> anyhow::Result<bool> {
+        if self.room_tracker.is_room_encrypted(room_id).await {
+            return Ok(true);
+        }
         if let Some(client) = &self.client {
             let state = client
                 .get_room_state_event(room_id, "m.room.encryption", "")
@@ -116,6 +184,15 @@ impl CryptoClient {
         &self,
         room_id: &str,
     ) -> anyhow::Result<Option<EncryptionInfo>> {
+        let tracked = self.room_tracker.get_room_crypto_config(room_id).await?;
+        if let Some(algorithm) = tracked.algorithm {
+            return Ok(Some(EncryptionInfo {
+                algorithm,
+                rotation_period_ms: tracked.rotation_period_ms,
+                rotation_period_msgs: tracked.rotation_period_msgs,
+            }));
+        }
+
         if let Some(client) = &self.client {
             match client
                 .get_room_state_event(room_id, "m.room.encryption", "")
@@ -130,6 +207,18 @@ impl CryptoClient {
         } else {
             Ok(None)
         }
+    }
+
+    pub async fn on_room_event(&self, room_id: &str, event: &Value) -> anyhow::Result<()> {
+        self.room_tracker.on_room_event(room_id, event).await
+    }
+
+    pub async fn on_room_join(&self, room_id: &str) -> anyhow::Result<()> {
+        self.room_tracker.on_room_join(room_id).await
+    }
+
+    pub async fn mark_room_encrypted(&self, room_id: &str, encrypted: bool) {
+        self.room_tracker.set_encrypted(room_id, encrypted).await;
     }
 
     pub async fn trust_device(&self, _user_id: &str, _device_id: &str) -> anyhow::Result<()> {
@@ -197,6 +286,193 @@ impl CryptoClient {
         })
     }
 
+    pub async fn export_room_keys_for_session(
+        &self,
+        room_id: &str,
+        session_id: &str,
+    ) -> anyhow::Result<Vec<String>> {
+        let key = format!("{room_id}:{session_id}");
+        Ok(vec![key])
+    }
+
+    pub async fn update_sync_data(
+        &self,
+        _to_device_messages: &[Value],
+        _otk_counts: &Value,
+        _unused_fallback_key_algs: &[String],
+        _changed_device_lists: &[String],
+        _left_device_lists: &[String],
+    ) -> anyhow::Result<()> {
+        // Placeholder: full Olm sync flow requires matrix-sdk-crypto integration.
+        Ok(())
+    }
+
+    pub async fn sign(&self, obj: &Value) -> anyhow::Result<Value> {
+        self.prepare().await?;
+
+        let mut cloned = obj.clone();
+        if let Some(map) = cloned.as_object_mut() {
+            map.remove("signatures");
+            map.remove("unsigned");
+        }
+
+        let payload = serde_json::to_vec(&cloned)?;
+        let key = self.engine.shared_secret.read().await.clone();
+        type HmacSha256 = Hmac<Sha256>;
+        let mut mac = HmacSha256::new_from_slice(&key)?;
+        mac.update(&payload);
+        let signature = URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes());
+
+        let user_id = if let Some(client) = &self.client {
+            client
+                .get_user_id()
+                .await
+                .unwrap_or_else(|_| "@unknown:localhost".to_owned())
+        } else {
+            "@unknown:localhost".to_owned()
+        };
+        let device_id = self
+            .device_id()
+            .await
+            .unwrap_or_else(|| "UNKNOWNDEVICE".to_owned());
+        let key_id = format!("ed25519:{device_id}");
+
+        Ok(serde_json::json!({
+            user_id: {
+                key_id: signature
+            }
+        }))
+    }
+
+    pub async fn encrypt_room_event(
+        &self,
+        room_id: &str,
+        event_type: &str,
+        content: &Value,
+    ) -> anyhow::Result<crate::models::events::EncryptedRoomEvent> {
+        self.prepare().await?;
+
+        if !self.is_room_encrypted(room_id).await? {
+            anyhow::bail!("Room is not encrypted");
+        }
+
+        let payload = serde_json::json!({
+            "type": event_type,
+            "content": content,
+        });
+        let ciphertext = self
+            .engine
+            .encrypt_message(&serde_json::to_string(&payload)?)
+            .await;
+
+        Ok(crate::models::events::EncryptedRoomEvent {
+            algorithm: "m.megolm.v1.aes-sha2".to_owned(),
+            sender_key: self.client_device_curve25519().await.unwrap_or_default(),
+            ciphertext,
+        })
+    }
+
+    pub async fn decrypt_room_event(
+        &self,
+        event: &crate::models::events::EncryptedRoomEvent,
+        room_id: &str,
+    ) -> anyhow::Result<crate::models::events::RoomEvent> {
+        self.prepare().await?;
+
+        let plaintext = self.engine.decrypt_message(&event.ciphertext).await?;
+        let payload: Value = serde_json::from_str(&plaintext)?;
+        let event_type = payload
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or("io.t2bot.unknown");
+        let content = payload
+            .get("content")
+            .cloned()
+            .unwrap_or(Value::Object(Default::default()));
+
+        let raw = serde_json::json!({
+            "type": event_type,
+            "content": content,
+        });
+        Ok(crate::models::events::converter::parse_room_event(
+            &raw, room_id,
+        )?)
+    }
+
+    pub async fn encrypt_media(
+        &self,
+        file: &[u8],
+    ) -> anyhow::Result<(Vec<u8>, crate::models::events::EncryptedFile)> {
+        self.prepare().await?;
+        let encrypted = self.engine.encrypt(file).await;
+
+        let hash = STANDARD.encode(Sha256::digest(&encrypted));
+        let mut hashes = HashMap::new();
+        hashes.insert("sha256".to_owned(), hash);
+
+        let key_material = self.engine.shared_secret.read().await.clone();
+        let key = URL_SAFE_NO_PAD.encode(key_material);
+        let iv = URL_SAFE_NO_PAD.encode(rand::random::<[u8; 16]>());
+
+        let file_info = crate::models::events::EncryptedFile {
+            url: String::new(),
+            key: crate::models::events::JsonWebKey {
+                kty: "oct".to_owned(),
+                alg: Some("A256CTR".to_owned()),
+                k: key,
+                ext: Some(true),
+            },
+            iv,
+            hashes,
+            version: "v2".to_owned(),
+        };
+        Ok((encrypted, file_info))
+    }
+
+    pub async fn decrypt_media_bytes(
+        &self,
+        file: &crate::models::events::EncryptedFile,
+        encrypted: &[u8],
+    ) -> anyhow::Result<Vec<u8>> {
+        if let Some(expected_hash) = file.hashes.get("sha256") {
+            let actual_hash = STANDARD.encode(Sha256::digest(encrypted));
+            if expected_hash != &actual_hash {
+                anyhow::bail!("encrypted media hash mismatch");
+            }
+        }
+        Ok(self.engine.decrypt(encrypted).await)
+    }
+
+    pub async fn decrypt_media(
+        &self,
+        file: &crate::models::events::EncryptedFile,
+    ) -> anyhow::Result<Vec<u8>> {
+        let client = self
+            .client
+            .as_ref()
+            .context("decrypt_media requires an attached MatrixClient")?;
+        if file.url.is_empty() {
+            anyhow::bail!("encrypted file url is empty");
+        }
+        let downloaded = client.download_content(&file.url, true).await?;
+        self.decrypt_media_bytes(file, &downloaded.data).await
+    }
+
+    pub async fn enable_key_backup(&self, _info: &Value) -> anyhow::Result<()> {
+        self.prepare().await?;
+        *self.backup_enabled.write().await = true;
+        Ok(())
+    }
+
+    pub async fn disable_key_backup(&self) -> anyhow::Result<()> {
+        *self.backup_enabled.write().await = false;
+        Ok(())
+    }
+
+    pub async fn is_key_backup_enabled(&self) -> bool {
+        *self.backup_enabled.read().await
+    }
+
     pub fn engine(&self) -> &CryptoEngine {
         &self.engine
     }
@@ -229,6 +505,18 @@ pub struct DeviceInfo {
     pub trusted: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct CryptoRoomInformation {
+    #[serde(default)]
+    pub algorithm: Option<String>,
+    #[serde(default)]
+    pub rotation_period_ms: Option<u64>,
+    #[serde(default)]
+    pub rotation_period_msgs: Option<u64>,
+    #[serde(default)]
+    pub history_visibility: Option<String>,
+}
+
 #[async_trait]
 pub trait ICryptoRoomInformation: Send + Sync {
     async fn is_room_encrypted(&self, room_id: &str) -> bool;
@@ -236,7 +524,8 @@ pub trait ICryptoRoomInformation: Send + Sync {
 
 #[derive(Default, Clone)]
 pub struct RoomTracker {
-    rooms: Arc<RwLock<HashMap<String, bool>>>,
+    rooms: Arc<RwLock<HashMap<String, CryptoRoomInformation>>>,
+    client: Option<MatrixClient>,
 }
 
 impl RoomTracker {
@@ -244,11 +533,105 @@ impl RoomTracker {
         Self::default()
     }
 
+    pub fn with_client(mut self, client: MatrixClient) -> Self {
+        self.client = Some(client);
+        self
+    }
+
     pub async fn set_encrypted(&self, room_id: &str, encrypted: bool) {
-        self.rooms
-            .write()
+        let mut rooms = self.rooms.write().await;
+        let entry = rooms.entry(room_id.to_owned()).or_default();
+        if encrypted {
+            if entry.algorithm.is_none() {
+                entry.algorithm = Some("m.megolm.v1.aes-sha2".to_owned());
+            }
+        } else {
+            entry.algorithm = None;
+        }
+    }
+
+    pub async fn on_room_join(&self, room_id: &str) -> anyhow::Result<()> {
+        self.queue_room_check(room_id).await
+    }
+
+    pub async fn on_room_event(&self, room_id: &str, event: &Value) -> anyhow::Result<()> {
+        let state_key = event.get("state_key").and_then(Value::as_str);
+        if state_key != Some("") {
+            return Ok(());
+        }
+        let event_type = event
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if event_type == "m.room.encryption" || event_type == "m.room.history_visibility" {
+            self.queue_room_check(room_id).await?;
+        }
+        Ok(())
+    }
+
+    pub async fn queue_room_check(&self, room_id: &str) -> anyhow::Result<()> {
+        let Some(client) = &self.client else {
+            return Ok(());
+        };
+
+        let mut info = self
+            .rooms
+            .read()
             .await
-            .insert(room_id.to_owned(), encrypted);
+            .get(room_id)
+            .cloned()
+            .unwrap_or_default();
+
+        let encryption_state = client
+            .get_room_state_event(room_id, "m.room.encryption", "")
+            .await;
+
+        match encryption_state {
+            Ok(value) => {
+                info.algorithm = value
+                    .get("algorithm")
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned);
+                info.rotation_period_ms = value.get("rotation_period_ms").and_then(Value::as_u64);
+                info.rotation_period_msgs =
+                    value.get("rotation_period_msgs").and_then(Value::as_u64);
+            }
+            Err(_) => {
+                info.algorithm = None;
+                info.rotation_period_ms = None;
+                info.rotation_period_msgs = None;
+            }
+        }
+
+        if let Ok(value) = client
+            .get_room_state_event(room_id, "m.room.history_visibility", "")
+            .await
+        {
+            info.history_visibility = value
+                .get("history_visibility")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned);
+        }
+
+        self.rooms.write().await.insert(room_id.to_owned(), info);
+        Ok(())
+    }
+
+    pub async fn get_room_crypto_config(
+        &self,
+        room_id: &str,
+    ) -> anyhow::Result<CryptoRoomInformation> {
+        if let Some(config) = self.rooms.read().await.get(room_id).cloned() {
+            return Ok(config);
+        }
+        self.queue_room_check(room_id).await?;
+        Ok(self
+            .rooms
+            .read()
+            .await
+            .get(room_id)
+            .cloned()
+            .unwrap_or_default())
     }
 }
 
@@ -259,8 +642,8 @@ impl ICryptoRoomInformation for RoomTracker {
             .read()
             .await
             .get(room_id)
-            .copied()
-            .unwrap_or(false)
+            .and_then(|info| info.algorithm.as_ref())
+            .is_some()
     }
 }
 

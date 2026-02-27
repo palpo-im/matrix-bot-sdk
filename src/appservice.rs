@@ -1,20 +1,22 @@
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex};
 
 use anyhow::Context;
 use async_trait::async_trait;
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
+use regex::Regex;
 use reqwest::Method;
 use salvo::http::StatusCode;
 use salvo::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::sync::{Mutex, RwLock, broadcast};
+use tokio::sync::{Mutex as AsyncMutex, RwLock, broadcast};
 use url::{Url, form_urlencoded};
 use uuid::Uuid;
 
 use crate::client::{MatrixAuth, MatrixClient};
 use crate::models::CreateRoom;
+use crate::preprocessors::IPreprocessor;
 
 pub mod http_responses {
     use serde::{Deserialize, Serialize};
@@ -104,9 +106,16 @@ pub struct Appservice {
     pub appservice_token: String,
     pub client: MatrixClient,
     appservice_id: Option<String>,
+    homeserver_name: Option<String>,
+    user_prefix: Option<String>,
+    alias_prefix: Option<String>,
+    user_namespace_regexes: Vec<Regex>,
+    alias_namespace_regexes: Vec<Regex>,
     protocols: Vec<String>,
     handlers: Arc<dyn AppserviceHandler>,
-    pending_transactions: Arc<Mutex<HashMap<String, broadcast::Sender<bool>>>>,
+    preprocessors: Arc<RwLock<Vec<Arc<dyn IPreprocessor>>>>,
+    intents_cache: Arc<StdMutex<HashMap<String, Intent>>>,
+    pending_transactions: Arc<AsyncMutex<HashMap<String, broadcast::Sender<bool>>>>,
     completed_transactions: Arc<RwLock<HashSet<String>>>,
     ping_request: Arc<RwLock<Option<String>>>,
 }
@@ -132,9 +141,16 @@ impl Appservice {
             appservice_token: appservice_token.into(),
             client,
             appservice_id: None,
+            homeserver_name: None,
+            user_prefix: None,
+            alias_prefix: None,
+            user_namespace_regexes: Vec::new(),
+            alias_namespace_regexes: Vec::new(),
             protocols: Vec::new(),
             handlers: Arc::new(NoopAppserviceHandler),
-            pending_transactions: Arc::new(Mutex::new(HashMap::new())),
+            preprocessors: Arc::new(RwLock::new(Vec::new())),
+            intents_cache: Arc::new(StdMutex::new(HashMap::new())),
+            pending_transactions: Arc::new(AsyncMutex::new(HashMap::new())),
             completed_transactions: Arc::new(RwLock::new(HashSet::new())),
             ping_request: Arc::new(RwLock::new(None)),
         }
@@ -142,6 +158,45 @@ impl Appservice {
 
     pub fn with_appservice_id(mut self, appservice_id: impl Into<String>) -> Self {
         self.appservice_id = Some(appservice_id.into());
+        self
+    }
+
+    pub fn with_homeserver_name(mut self, homeserver_name: impl Into<String>) -> Self {
+        self.homeserver_name = Some(homeserver_name.into());
+        self
+    }
+
+    pub fn with_user_prefix(mut self, user_prefix: impl Into<String>) -> Self {
+        self.user_prefix = Some(user_prefix.into());
+        self
+    }
+
+    pub fn with_alias_prefix(mut self, alias_prefix: impl Into<String>) -> Self {
+        self.alias_prefix = Some(alias_prefix.into());
+        self
+    }
+
+    pub fn with_user_namespace_regexes<I, S>(mut self, regexes: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.user_namespace_regexes = regexes
+            .into_iter()
+            .filter_map(|regex| Regex::new(&regex.into()).ok())
+            .collect();
+        self
+    }
+
+    pub fn with_alias_namespace_regexes<I, S>(mut self, regexes: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.alias_namespace_regexes = regexes
+            .into_iter()
+            .filter_map(|regex| Regex::new(&regex.into()).ok())
+            .collect();
         self
     }
 
@@ -159,9 +214,161 @@ impl Appservice {
         self
     }
 
+    fn resolved_homeserver_name(&self) -> String {
+        if let Some(name) = &self.homeserver_name {
+            return name.clone();
+        }
+        let host = self.client.homeserver().host_str().unwrap_or("localhost");
+        if let Some(port) = self.client.homeserver().port() {
+            format!("{host}:{port}")
+        } else {
+            host.to_owned()
+        }
+    }
+
+    pub fn get_intent(&self, localpart: &str) -> Intent {
+        self.get_intent_for_user_id(&self.get_user_id(localpart))
+    }
+
+    pub fn get_user_id(&self, localpart: &str) -> String {
+        format!("@{localpart}:{}", self.resolved_homeserver_name())
+    }
+
+    pub fn get_intent_for_suffix(&self, suffix: &str) -> anyhow::Result<Intent> {
+        Ok(self.get_intent_for_user_id(&self.get_user_id_for_suffix(suffix)?))
+    }
+
+    pub fn get_user_id_for_suffix(&self, suffix: &str) -> anyhow::Result<String> {
+        let Some(prefix) = &self.user_prefix else {
+            anyhow::bail!("Cannot use get_user_id_for_suffix without a configured user prefix")
+        };
+        Ok(format!(
+            "{prefix}{suffix}:{}",
+            self.resolved_homeserver_name()
+        ))
+    }
+
+    pub fn get_intent_for_user_id(&self, user_id: &str) -> Intent {
+        if let Some(existing) = self
+            .intents_cache
+            .lock()
+            .expect("intent cache lock poisoned")
+            .get(user_id)
+            .cloned()
+        {
+            return existing;
+        }
+
+        let intent = Intent::new(user_id.to_owned(), self.client.clone());
+        self.intents_cache
+            .lock()
+            .expect("intent cache lock poisoned")
+            .insert(user_id.to_owned(), intent.clone());
+        intent
+    }
+
+    pub fn get_suffix_for_user_id(&self, user_id: &str) -> anyhow::Result<Option<String>> {
+        let Some(prefix) = &self.user_prefix else {
+            anyhow::bail!("Cannot use get_suffix_for_user_id without a configured user prefix")
+        };
+        Ok(self.suffix_for_entity(user_id, prefix))
+    }
+
+    pub fn is_namespaced_user(&self, user_id: &str) -> bool {
+        if self
+            .user_namespace_regexes
+            .iter()
+            .any(|regex| regex.is_match(user_id))
+        {
+            return true;
+        }
+        self.user_prefix
+            .as_ref()
+            .and_then(|prefix| self.suffix_for_entity(user_id, prefix))
+            .is_some()
+    }
+
+    pub fn get_alias(&self, localpart: &str) -> String {
+        format!("#{localpart}:{}", self.resolved_homeserver_name())
+    }
+
+    pub fn get_alias_for_suffix(&self, suffix: &str) -> anyhow::Result<String> {
+        let Some(prefix) = &self.alias_prefix else {
+            anyhow::bail!("Cannot use get_alias_for_suffix without a configured alias prefix")
+        };
+        Ok(format!(
+            "{prefix}{suffix}:{}",
+            self.resolved_homeserver_name()
+        ))
+    }
+
+    pub fn get_alias_localpart_for_suffix(&self, suffix: &str) -> anyhow::Result<String> {
+        let Some(prefix) = &self.alias_prefix else {
+            anyhow::bail!(
+                "Cannot use get_alias_localpart_for_suffix without a configured alias prefix"
+            )
+        };
+        Ok(format!("{}{suffix}", prefix.trim_start_matches('#')))
+    }
+
+    pub fn get_suffix_for_alias(&self, alias: &str) -> anyhow::Result<Option<String>> {
+        let Some(prefix) = &self.alias_prefix else {
+            anyhow::bail!("Cannot use get_suffix_for_alias without a configured alias prefix")
+        };
+        Ok(self.suffix_for_entity(alias, prefix))
+    }
+
+    pub fn is_namespaced_alias(&self, alias: &str) -> bool {
+        if self
+            .alias_namespace_regexes
+            .iter()
+            .any(|regex| regex.is_match(alias))
+        {
+            return true;
+        }
+        self.alias_prefix
+            .as_ref()
+            .and_then(|prefix| self.suffix_for_entity(alias, prefix))
+            .is_some()
+    }
+
+    pub async fn add_preprocessor(&self, preprocessor: Arc<dyn IPreprocessor>) {
+        self.preprocessors.write().await.push(preprocessor);
+    }
+
+    pub async fn set_room_directory_visibility(
+        &self,
+        network_id: &str,
+        room_id: &str,
+        visibility: &str,
+    ) -> anyhow::Result<Value> {
+        if visibility != "public" && visibility != "private" {
+            anyhow::bail!("visibility must be 'public' or 'private'");
+        }
+        let room_id = utf8_percent_encode(room_id, NON_ALPHANUMERIC).to_string();
+        let network_id = utf8_percent_encode(network_id, NON_ALPHANUMERIC).to_string();
+        self.client
+            .raw_json(
+                Method::PUT,
+                &format!("/_matrix/client/v3/directory/list/appservice/{network_id}/{room_id}"),
+                Some(json!({ "visibility": visibility })),
+            )
+            .await
+    }
+
     pub fn router(&self) -> Router {
         build_router_with_appservice(self.clone())
     }
+
+    /// Present for API parity with the TypeScript SDK where the appservice starts
+    /// its own web server. In Rust, server startup is controlled by the host
+    /// application using `router()`.
+    pub async fn begin(&self) -> anyhow::Result<()> {
+        Ok(())
+    }
+
+    /// Present for API parity with the TypeScript SDK.
+    pub fn stop(&self) {}
 
     pub async fn expect_ping_transaction(&self, transaction_id: impl Into<String>) {
         *self.ping_request.write().await = Some(transaction_id.into());
@@ -218,11 +425,50 @@ impl Appservice {
     }
 
     async fn handle_transaction(&self, txn_id: &str, body: &Value) -> anyhow::Result<()> {
-        self.handlers.on_transaction(txn_id, body).await
+        let mut processed = body.clone();
+        let preprocessors = self.preprocessors.read().await.clone();
+
+        if !preprocessors.is_empty()
+            && let Some(events) = processed.get_mut("events").and_then(Value::as_array_mut)
+        {
+            for event in events {
+                for preprocessor in &preprocessors {
+                    preprocessor.process(event).await?;
+                }
+            }
+        }
+
+        if !preprocessors.is_empty()
+            && let Some(events) = processed
+                .get_mut("de.sorunome.msc2409.ephemeral")
+                .and_then(Value::as_array_mut)
+        {
+            for event in events {
+                for preprocessor in &preprocessors {
+                    preprocessor.process(event).await?;
+                }
+            }
+        }
+
+        self.handlers.on_transaction(txn_id, &processed).await
     }
 
     fn supports_protocol(&self, protocol: &str) -> bool {
         self.protocols.iter().any(|p| p == protocol)
+    }
+
+    fn suffix_for_entity(&self, value: &str, prefix: &str) -> Option<String> {
+        let homeserver = self.resolved_homeserver_name();
+        let suffix = format!(":{homeserver}");
+        if !value.starts_with(prefix) || !value.ends_with(&suffix) {
+            return None;
+        }
+        let middle = &value[prefix.len()..value.len().saturating_sub(suffix.len())];
+        if middle.is_empty() {
+            None
+        } else {
+            Some(middle.to_owned())
+        }
     }
 }
 
@@ -978,6 +1224,10 @@ impl Intent {
     pub async fn get_joined_rooms(&self) -> anyhow::Result<Vec<String>> {
         self.ensure_registered().await?;
         self.client.get_joined_rooms().await
+    }
+
+    pub async fn refresh_joined_rooms(&self) -> anyhow::Result<Vec<String>> {
+        self.get_joined_rooms().await
     }
 
     pub async fn join_room(&self, room_id_or_alias: &str) -> anyhow::Result<String> {
