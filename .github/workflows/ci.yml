@@ -7,6 +7,14 @@ on:
     branches: ["main"]
 
 jobs:
+  typos:
+    name: Typos
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Typos check
+        uses: crate-ci/typos@master
+
   check:
     runs-on: ubuntu-latest
     steps:
