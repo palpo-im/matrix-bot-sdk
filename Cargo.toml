@@ -1,4 +1,4 @@
-﻿[package]
+[package]
 name = "matrix-bot-sdk"
 version = "0.2.4"
 edition = "2024"
@@ -7,7 +7,7 @@ license = "Apache-2.0"
 description = "Rust SDK for Matrix bots and application services"
 repository = "https://github.com/palpo-im/matrix-bot-sdk"
 keywords = ["matrix", "bot", "sdk", "chat", "appservice"]
-rust-version = "1.91"
+rust-version = "1.95"
 
 [dependencies]
 # Async runtime
@@ -44,7 +44,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 # Async utilities
-async-trait = "0.1"
+async-trait = "0.1.92"
 futures = "0.3"
 pin-project-lite = "0.2"
 
@@ -86,9 +86,10 @@ ruma = { version = "0.14", features = [
 ], optional = true }
 
 # Web server for appservice
-salvo = "0.89.1"
+salvo = "=2.0.0-rc.2"
 
 [dev-dependencies]
+salvo = { version = "=2.0.0-rc.2", features = ["test"] }
 tokio-test = "0.4"
 wiremock = "0.6"
 pretty_assertions = "1"
